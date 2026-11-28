@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { useSignIn } from "@clerk/nextjs";
+import { useSignUp } from "@clerk/nextjs";
 import { X } from "lucide-react";
 import { Mascot } from "page-mascot";
 import { cn } from "@/lib/utils";
@@ -31,14 +31,20 @@ function GoogleMark({ className }: { className?: string }) {
 }
 
 // Playful sign-in: live mascot + pixel stickers, Google SSO via Clerk.
-// The modal is always mounted so open/close can animate (Kumo dialog rule).
+// Sign-up-first: the button reads "sign in" but provisions via the sign-up
+// attempt, so new users go straight through while existing users transfer to
+// a sign-in transparently. The modal is always mounted so open/close can
+// animate (Kumo dialog rule).
 export function AuthModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { signIn, errors, fetchStatus } = useSignIn();
+  const { signUp, errors, fetchStatus } = useSignUp();
   const [starting, setStarting] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const rootRef = React.useRef<HTMLDivElement>(null);
   const ctaRef = React.useRef<HTMLButtonElement>(null);
   const busy = starting || fetchStatus === "fetching";
+  // Set when we reset a stale SignUp: the hook returns the fresh resource on
+  // the next render, and the resume effect below runs sso() on it.
+  const resumeSso = React.useRef(false);
   const onCloseRef = React.useRef(onClose);
   React.useEffect(() => {
     onCloseRef.current = onClose;
@@ -91,11 +97,8 @@ export function AuthModal({ open, onClose }: { open: boolean; onClose: () => voi
     };
   }, [open ]);
 
-  const startGoogle = async () => {
-    if (!signIn || busy) return;
-    setStarting(true);
-    setFailed(false);
-    const { error } = await signIn.sso({
+  const attemptSso = async (resource: NonNullable<typeof signUp>) => {
+    const { error } = await resource.sso({
       strategy: "oauth_google",
       redirectUrl: "/",
       redirectCallbackUrl: "/sso-callback",
@@ -104,7 +107,30 @@ export function AuthModal({ open, onClose }: { open: boolean; onClose: () => voi
       setFailed(true);
       setStarting(false);
     }
+    // Success redirects away — keep the spinner until navigation.
   };
+
+  const startGoogle = async () => {
+    if (!signUp || busy) return;
+    setStarting(true);
+    setFailed(false);
+    if (signUp.id) {
+      // Clerk keeps the last SignUp per browser and sso() on a reused one
+      // silently no-ops (no redirect, no error). Reset to a fresh attempt;
+      // the resume effect below runs sso() once the hook returns it.
+      resumeSso.current = true;
+      await signUp.reset();
+      return;
+    }
+    await attemptSso(signUp);
+  };
+
+  // Fresh SignUp arrived after reset(): run the postponed sso().
+  React.useEffect(() => {
+    if (!resumeSso.current || !starting || !open || !signUp || signUp.id) return;
+    resumeSso.current = false;
+    void attemptSso(signUp);
+  }, [signUp, starting, open ]);
 
   const message = failed
     ? "google sign-in failed. try again."
@@ -167,7 +193,7 @@ export function AuthModal({ open, onClose }: { open: boolean; onClose: () => voi
           ref={ctaRef}
           type="button"
           onClick={startGoogle}
-          disabled={!signIn || busy}
+          disabled={!signUp || busy}
           className="focus-ring pressable mt-5 grid h-11 w-full place-items-center rounded-full bg-white text-sm font-medium text-brand-950 ring-1 ring-kumo-line hover:bg-kumo-tint disabled:cursor-wait disabled:opacity-60"
         >
           <span className="inline-flex items-center gap-2">
