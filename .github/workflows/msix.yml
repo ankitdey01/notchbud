@@ -1,0 +1,36 @@
+name: MSIX (local test)
+on:
+  pull_request:
+    paths: ['Cargo.*', 'build.rs', 'src/**', 'ui/**', 'assets/**', 'tests/**', 'installer/msix/**', '.github/workflows/msix.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: cargo test --locked --target x86_64-pc-windows-msvc
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Package and validate with Windows SDK
+        shell: pwsh
+        run: ./installer/msix/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notchbud-msix-x64-unsigned-local-test
+          path: |
+            target/msix/*.msix
+            target/msix/package-sha256.txt
+          if-no-files-found: error
+      - name: Test-sign, install and launch packaged entry point
+        shell: powershell
+        run: ./installer/msix/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notchbud-msix-smoke-report
+          path: target/msix/smoke-report.txt
+          if-no-files-found: warn
