@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap5 rescap">
+  <!-- Local/test identity only. Replace with assigned Partner Center values before Store submission. -->
+  <Identity Name="Notchbud.LocalTest" Publisher="CN=Notchbud Local Test" Version="0.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Notchbud (Local Test)</DisplayName>
+    <PublisherDisplayName>Notchbud Local Test</PublisherDisplayName>
+    <Logo>Assets/StoreLogo.png</Logo>
+  </Properties>
+  <Resources><Resource Language="en-us" /></Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+  <Applications>
+    <Application Id="Notchbud" Executable="notchbud.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Notchbud (Local Test)" Description="Notchbud desktop companion"
+          BackgroundColor="transparent" Square150x150Logo="Assets/Square150x150Logo.png"
+          Square44x44Logo="Assets/Square44x44Logo.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.startupTask" Executable="notchbud.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="NotchbudStartup" Enabled="true" DisplayName="Notchbud" />
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+</Package>

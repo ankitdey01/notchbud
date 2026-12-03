@@ -1,4 +1,4 @@
-// prefs.rs — the HKCU Run key for "start with windows".
+// prefs.rs — packaged StartupTask / unpackaged HKCU Run key and display name.
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::WIN32_ERROR;
@@ -51,13 +51,89 @@ fn run_value() -> Option<String> {
     }
 }
 
+// Identity errors must never fall through to registry writes in a packaged process.
+fn is_packaged() -> windows::core::Result<bool> {
+    use windows::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER};
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    let mut length = 0;
+    match unsafe { GetCurrentPackageFullName(&mut length, None) } {
+        ERROR_INSUFFICIENT_BUFFER => Ok(true),
+        APPMODEL_ERROR_NO_PACKAGE => Ok(false),
+        error => Err(error.into()),
+    }
+}
+
+// A dedicated MTA keeps WinRT async waits off the WebView's STA apartment.
+fn with_startup_task<T: Send + 'static>(
+    f: impl FnOnce(windows::ApplicationModel::StartupTask) -> windows::core::Result<T> + Send + 'static,
+) -> windows::core::Result<T> {
+    std::thread::spawn(move || {
+        use windows::ApplicationModel::StartupTask;
+        use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED)?;
+        }
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe {
+                    RoUninitialize();
+                }
+            }
+        }
+        let _apartment = Apartment;
+        // Must match installer/msix/AppxManifest.xml.
+        f(StartupTask::GetAsync(&windows::core::HSTRING::from("NotchbudStartup"))?.join()?)
+    })
+    .join()
+    .unwrap_or_else(|_| {
+        Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_FAIL,
+            "StartupTask worker failed",
+        ))
+    })
+}
+
+fn startup_enabled(state: windows::ApplicationModel::StartupTaskState) -> bool {
+    use windows::ApplicationModel::StartupTaskState as S;
+    matches!(state, S::Enabled | S::EnabledByPolicy)
+}
+
+#[derive(Debug, PartialEq)]
+enum StartupChange {
+    None,
+    Enable,
+    Disable,
+    Blocked,
+}
+
+fn startup_change(state: windows::ApplicationModel::StartupTaskState, on: bool) -> StartupChange {
+    use windows::ApplicationModel::StartupTaskState as S;
+    match (state, on) {
+        (S::Disabled, true) => StartupChange::Enable,
+        (S::Enabled, false) => StartupChange::Disable,
+        (S::Enabled | S::EnabledByPolicy, true)
+        | (S::Disabled | S::DisabledByUser | S::DisabledByPolicy, false) => StartupChange::None,
+        _ => StartupChange::Blocked,
+    }
+}
+
 pub fn is_start_with_windows() -> bool {
-    run_value().is_some()
+    match is_packaged() {
+        Ok(true) => with_startup_task(|task| Ok(startup_enabled(task.State()?))).unwrap_or(false),
+        Ok(false) => run_value().is_some(),
+        Err(_) => false,
+    }
 }
 
 // startup self-heal: a Run value pointing at a moved exe is rewritten to the
 // current path; an absent or already-current value is left alone.
 pub fn heal_start_with_windows() {
+    // The manifest supplies the initial ON default. Never re-enable a packaged
+    // task on launch: Windows and in-app opt-outs must survive restarts/updates.
+    if !matches!(is_packaged(), Ok(false)) {
+        return;
+    }
     if let Some(v) = run_value() {
         if v != current_run_cmd() {
             let _ = set_start_with_windows(true);
@@ -66,6 +142,30 @@ pub fn heal_start_with_windows() {
 }
 
 pub fn set_start_with_windows(on: bool) -> windows::core::Result<()> {
+    if is_packaged()? {
+        return with_startup_task(move |task| {
+            match startup_change(task.State()?, on) {
+                StartupChange::Enable => {
+                    task.RequestEnableAsync()?.join()?;
+                }
+                StartupChange::Disable => task.Disable()?,
+                StartupChange::None => return Ok(()),
+                StartupChange::Blocked => {
+                    return Err(windows::core::Error::new(
+                        windows::Win32::Foundation::E_ACCESSDENIED,
+                        "Startup is controlled by Windows Settings or policy",
+                    ))
+                }
+            }
+            if startup_enabled(task.State()?) != on {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_ACCESSDENIED,
+                    "Windows did not change the startup state",
+                ));
+            }
+            Ok(())
+        });
+    }
     unsafe {
         let mut hk = HKEY::default();
         let res = (|| -> windows::core::Result<()> {
@@ -181,6 +281,26 @@ pub fn save_display_name(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_startup_respects_opt_out_and_policy() {
+        use windows::ApplicationModel::StartupTaskState as S;
+        assert_eq!(startup_change(S::Enabled, false), StartupChange::Disable);
+        assert_eq!(startup_change(S::Disabled, true), StartupChange::Enable);
+        for state in [S::DisabledByUser, S::DisabledByPolicy] {
+            assert!(!startup_enabled(state));
+            assert_eq!(startup_change(state, true), StartupChange::Blocked);
+            assert_eq!(startup_change(state, false), StartupChange::None);
+        }
+        assert!(startup_enabled(S::EnabledByPolicy));
+        assert_eq!(
+            startup_change(S::EnabledByPolicy, false),
+            StartupChange::Blocked
+        );
+        assert_eq!(startup_change(S::Enabled, true), StartupChange::None);
+        assert_eq!(startup_change(S::Disabled, false), StartupChange::None);
+        assert_eq!(startup_change(S(99), true), StartupChange::Blocked);
+    }
 
     // Read-only: the exact text stored under HKCU\...\Run must be a quoted
     // absolute exe path, or the installer and the tray toggle disagree and
