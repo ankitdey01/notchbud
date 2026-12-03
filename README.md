@@ -55,7 +55,8 @@ It uses your own Groq API key or an OpenAI-compatible custom endpoint. There is 
 
 - Hover the notch to open it. No click needed.
 - Type while your current window stays focused.
-- Answers stream in live. Move away to stop.
+- Answers stream in live and continue in the background when the island closes or you switch pages.
+- Get a notification when a hidden reply finishes.
 - Works with your own Groq key or a custom base URL, model ID, and optional API key.
 - Simple installer. No admin rights needed.
 
@@ -78,7 +79,7 @@ Only one provider is active at a time. Leaving the key blank keeps the saved key
 1. Hover the notch at the top of the screen.
 2. Type your question.
 3. Press Enter and read the answer as it streams in.
-4. Move your mouse away to close it and stop the reply.
+4. Move your mouse away to close the island. The reply continues in the background and is saved to your chat.
 
 Your recent chat stays in the island. Extra options live in the tray icon.
 
