@@ -1,0 +1,115 @@
+name: Store identity MSIX (one-off)
+on:
+  push:
+    branches: [codex/store-msix-20261204]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: cf20c04148024a8a133acae80e07584c7126c7e0
+      STORE_NAME: AnkitDey.Notchbud
+      STORE_PUBLISHER: CN=CA2F4312-8F75-45F6-A8F0-1AA853212F07
+      STORE_PUBLISHER_DISPLAY: Ankit Dey
+      STORE_VERSION: 1.0.0.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cf20c04148024a8a133acae80e07584c7126c7e0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Verify exact updater-fix source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_COMMIT) { throw 'Unexpected source commit' }
+          if (!(Select-String -Path src/prefs.rs -Pattern 'pub fn github_updates_allowed\(\)' -Quiet)) { throw 'Updater identity policy missing' }
+          if (!(Select-String -Path src/main.rs -Pattern 'app.github_updates_enabled = prefs::github_updates_allowed\(\)' -Quiet)) { throw 'Updater identity wiring missing' }
+      - run: cargo test --locked --target x86_64-pc-windows-msvc
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Apply supplied identity only in disposable workspace
+        shell: pwsh
+        run: |
+          [xml]$manifest = Get-Content installer/msix/AppxManifest.xml
+          $manifest.Package.Identity.Name = $env:STORE_NAME
+          $manifest.Package.Identity.Publisher = $env:STORE_PUBLISHER
+          $manifest.Package.Properties.DisplayName = 'Notchbud'
+          $manifest.Package.Properties.PublisherDisplayName = $env:STORE_PUBLISHER_DISPLAY
+          $manifest.SelectSingleNode("//*[local-name()='VisualElements']").SetAttribute('DisplayName', 'Notchbud')
+          foreach ($comment in @($manifest.SelectNodes('//comment()'))) { [void]$comment.ParentNode.RemoveChild($comment) }
+          $manifest.Save("$pwd/installer/msix/AppxManifest.xml")
+          # Store package version is independent of the existing 0.1.7 EXE version.
+          $build = Get-Content installer/msix/build.ps1 | ForEach-Object {
+            if ($_ -match '^\$version = ') { '$version = "1.0.0.0"' } else { $_ }
+          }
+          ($build -join "`n").Replace('Notchbud.LocalTest_', 'AnkitDey.Notchbud_').Replace('unsigned local/test package', 'unsigned Store-identity package') |
+            Set-Content installer/msix/build.ps1
+      - name: Build and validate Store-identity MSIX
+        shell: pwsh
+        run: |
+          ./installer/msix/build.ps1
+          $package = "target/msix/AnkitDey.Notchbud_$($env:STORE_VERSION)_x64.msix"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $package))
+          try {
+            if ($zip.GetEntry('AppxSignature.p7x')) { throw 'Submission artifact must not contain a test signature' }
+            $reader = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open())
+            try { $manifestText = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($manifestText -match '(?i)local[ ./_-]*test|local/test') { throw 'Local Test text leaked into manifest' }
+            [xml]$actual = $manifestText
+            $identity = $actual.Package.Identity
+            if ($identity.Name -cne $env:STORE_NAME -or $identity.Publisher -cne $env:STORE_PUBLISHER -or
+                $identity.Version -ne $env:STORE_VERSION -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Incorrect identity/version/architecture' }
+            if ($actual.Package.Properties.PublisherDisplayName -cne $env:STORE_PUBLISHER_DISPLAY -or
+                $actual.Package.Properties.DisplayName -cne 'Notchbud' -or
+                $actual.SelectSingleNode("//*[local-name()='VisualElements']").DisplayName -cne 'Notchbud') { throw 'Incorrect display branding' }
+            if ($actual.SelectSingleNode("//*[local-name()='StartupTask']").Enabled -ne 'true') { throw 'Startup default changed' }
+          } finally { $zip.Dispose() }
+          $exe = [IO.File]::ReadAllBytes("$pwd/target/msix/unpacked/notchbud.exe")
+          $pe = [BitConverter]::ToInt32($exe, 0x3c)
+          if ([BitConverter]::ToUInt16($exe, $pe + 4) -ne 0x8664) { throw 'EXE is not x64' }
+          $metadata = [ordered]@{
+            filename = Split-Path $package -Leaf
+            sha256 = (Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant()
+            source_commit = $env:SOURCE_COMMIT
+            source_branch = 'codex/msix-disable-github-updater (PR #3, unmerged at build request)'
+            workflow_commit = $env:GITHUB_SHA
+            application_version = '0.1.7'
+            package_version = $env:STORE_VERSION
+            identity_name = $env:STORE_NAME
+            publisher = $env:STORE_PUBLISHER
+            publisher_display_name = $env:STORE_PUBLISHER_DISPLAY
+            display_name = 'Notchbud'
+            architecture = 'x64'
+            startup_enabled = $true
+            updater_fix_included = $true
+            signed = $false
+            certification = 'Not certified; Partner Center upload and review remain'
+          }
+          $metadata | ConvertTo-Json | Set-Content target/msix/store-package.json
+          Get-Content target/msix/store-package.json
+      - name: Test disposable signed copy through Start-menu activation
+        shell: powershell
+        run: |
+          $smoke = (Get-Content installer/msix/smoke.ps1 -Raw).Replace('CN=Notchbud Local Test', $env:STORE_PUBLISHER).Replace('Get-AppxPackage -Name Notchbud.LocalTest', 'Get-AppxPackage -Name AnkitDey.Notchbud')
+          Set-Content installer/msix/smoke.ps1 $smoke
+          ./installer/msix/smoke.ps1
+      - name: Verify original is unchanged and unsigned after smoke test
+        shell: pwsh
+        run: |
+          $metadata = Get-Content target/msix/store-package.json | ConvertFrom-Json
+          $package = "target/msix/$($metadata.filename)"
+          if ((Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant() -ne $metadata.sha256) { throw 'Original MSIX was altered by smoke test' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $package))
+          try { if ($zip.GetEntry('AppxSignature.p7x')) { throw 'Original artifact was signed' } } finally { $zip.Dispose() }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Notchbud-Store-1.0.0.0-x64-unsigned
+          path: |
+            target/msix/AnkitDey.Notchbud_1.0.0.0_x64.msix
+            target/msix/store-package.json
+            target/msix/smoke-report.txt
+          if-no-files-found: error
