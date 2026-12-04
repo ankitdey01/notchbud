@@ -63,6 +63,16 @@ fn is_packaged() -> windows::core::Result<bool> {
     }
 }
 
+// GitHub's Inno installer is only suitable for a confirmed unpackaged process.
+// Store and sideloaded MSIX packages both have identity; errors fail closed.
+pub fn github_updates_allowed() -> bool {
+    github_updates_allowed_for_identity(is_packaged())
+}
+
+fn github_updates_allowed_for_identity(identity: windows::core::Result<bool>) -> bool {
+    matches!(identity, Ok(false))
+}
+
 // A dedicated MTA keeps WinRT async waits off the WebView's STA apartment.
 fn with_startup_task<T: Send + 'static>(
     f: impl FnOnce(windows::ApplicationModel::StartupTask) -> windows::core::Result<T> + Send + 'static,
@@ -281,6 +291,18 @@ pub fn save_display_name(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_updates_require_confirmed_unpacked_identity() {
+        assert!(github_updates_allowed_for_identity(Ok(false)));
+        assert!(!github_updates_allowed_for_identity(Ok(true)));
+        assert!(!github_updates_allowed_for_identity(Err(
+            windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "identity lookup failed",)
+        )));
+        // cargo test runs as an unpackaged exe on Windows CI.
+        assert_eq!(is_packaged().unwrap(), false);
+        assert!(github_updates_allowed());
+    }
 
     #[test]
     fn packaged_startup_respects_opt_out_and_policy() {

@@ -423,18 +423,21 @@
     // Update icon: refresh normally, cloud-download + glow when a newer
     // Release exists. Click checks or installs. Native title = tooltip.
     const u = (s && s.update) || {};
-    const has = !!u.available;
-    const ustatus = (u.status && String(u.status)) || "";
+    const enabled = u.enabled === true;
+    const has = enabled && !!u.available;
+    const ustatus = (enabled && u.status && String(u.status)) || "";
     const busy = /checking|downloading|restarting/i.test(ustatus);
     if (updateIconCheck) updateIconCheck.hidden = has;
     if (updateIconInstall) updateIconInstall.hidden = !has;
     if (updateBtn) {
+      updateBtn.hidden = !enabled;
+      updateBtn.disabled = !enabled;
       updateBtn.classList.toggle("has-update", has && !busy);
       updateBtn.classList.toggle("is-busy", busy);
       const label = has && u.version ? "Install version " + u.version : "Check for updates";
       updateBtn.title = label;
       updateBtn.setAttribute("aria-label", label);
-      updateBtn.onclick = () => { if (!busy) post({ type: has ? "apply_update" : "check_update" }); };
+      updateBtn.onclick = enabled ? () => { if (!busy) post({ type: has ? "apply_update" : "check_update" }); } : null;
     }
     // Update states never paint text: the icon (spin/glow) plus the
     // action-focused tooltip are the only visible feedback. `ustatus`
