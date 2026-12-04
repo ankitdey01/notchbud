@@ -1002,12 +1002,15 @@ fn verify_saved_key(app: &mut state::App) {
     });
 }
 
-// --- auto-update (free for all): GitHub Releases, Setup exe only ---
+// --- unpackaged auto-update: GitHub Releases, Setup exe only ---
 // Startup (5s delay, non-blocking) + every 1hr. Silent on offline or
 // rate-limit: the island just doesn't glow.
-fn spawn_update_loop(hwnd: HWND) {
+fn spawn_update_loop(hwnd: HWND, enabled: bool) -> Option<std::thread::JoinHandle<()>> {
+    if !enabled {
+        return None;
+    }
     let raw = hwnd.0 as isize;
-    std::thread::spawn(move || {
+    Some(std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(5));
         loop {
             let current = env!("CARGO_PKG_VERSION");
@@ -1031,7 +1034,7 @@ fn spawn_update_loop(hwnd: HWND) {
             }
             std::thread::sleep(std::time::Duration::from_secs(updater::CHECK_INTERVAL_SECS));
         }
-    });
+    }))
 }
 
 /// Open an external URL in the system browser. The island WebView must never
@@ -1058,7 +1061,7 @@ fn open_url_in_browser(url: &str) {
 // glows (AVAILABLE) or reports honestly. One worker at a time: rapid
 // clicks while one runs are ignored, so threads can never pile up.
 fn request_manual_check(app: &mut state::App) {
-    if app.update_inflight {
+    if !app.github_updates_enabled || app.update_inflight {
         return;
     }
     app.update_inflight = true;
@@ -1109,6 +1112,9 @@ fn request_manual_check(app: &mut state::App) {
 // One-click Setup download: streams the Inno installer to %TEMP% then the
 // UI thread launches it and quits (file lock: the app must be dead first).
 fn spawn_apply_update(app: &mut state::App) {
+    if !app.github_updates_enabled {
+        return;
+    }
     let (Some(version), Some(url)) = (app.update_version.clone(), app.update_url.clone()) else {
         return;
     };
@@ -1150,6 +1156,10 @@ fn spawn_apply_update(app: &mut state::App) {
 /// launch keeps the app running with a retryable error instead of
 /// vanishing (which reads as a crash).
 fn launch_installer(path: &str) -> bool {
+    // Final native backstop, independent of UI state or worker messages.
+    if !prefs::github_updates_allowed() {
+        return false;
+    }
     use windows::Win32::UI::Shell::ShellExecuteW;
     unsafe {
         let op: Vec<u16> = "open\0".encode_utf16().collect();
@@ -1173,6 +1183,9 @@ fn handle_update_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
         UPDATE_AVAILABLE => {
             let (gen, info) =
                 unsafe { *Box::from_raw(lparam.0 as *mut (u32, updater::UpdateInfo)) };
+            if !app.github_updates_enabled {
+                return; // payload consumed; no stale availability for MSIX
+            }
             eprintln!("[notchbud] update: announced v{}", info.version);
             if gen != 0 && gen != app.update_gen {
                 return; // stale manual result — a newer check owns the island
@@ -1190,7 +1203,7 @@ fn handle_update_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
         }
         UPDATE_STATUS => {
             let (gen, s) = unsafe { *Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if gen != app.update_gen {
+            if !app.github_updates_enabled || gen != app.update_gen {
                 return; // stale — a newer check owns the island
             }
             app.update_inflight = false;
@@ -1199,6 +1212,9 @@ fn handle_update_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
         }
         UPDATE_DONE => {
             let path = unsafe { *Box::from_raw(lparam.0 as *mut String) };
+            if !app.github_updates_enabled {
+                return; // consume the payload, but never launch or quit
+            }
             if launch_installer(&path) {
                 app.update_status = Some("Restarting to update…".into());
                 push_web(app);
@@ -2116,6 +2132,7 @@ fn main() -> Result<()> {
 
         // --- App state ---
         let mut app = Box::new(state::App::new(hwnd, scale, width, height));
+        app.github_updates_enabled = prefs::github_updates_allowed();
         app.chat.tokens = connector::auth::load_api_key(); // saved key, if any
         app.display_name = prefs::load_display_name(); // saved name, if any
         app.sessions = sessions::load_sessions(); // past chats, if any
@@ -2150,7 +2167,9 @@ fn main() -> Result<()> {
                 schedule_web_suspend(hwnd);
             }
         }
-        spawn_update_loop(hwnd);
+        if let Some(app) = app_from(hwnd) {
+            let _ = spawn_update_loop(hwnd, app.github_updates_enabled);
+        }
 
         // --- message pump ---
         let mut msg = MSG::default();
@@ -2176,7 +2195,9 @@ mod tests {
     }
 
     fn blank_app() -> state::App {
-        state::App::new(HWND(std::ptr::null_mut()), 1.0, 640, 190)
+        let mut app = state::App::new(HWND(std::ptr::null_mut()), 1.0, 640, 190);
+        app.github_updates_enabled = prefs::github_updates_allowed();
+        app
     }
 
     /// One test at a time may point NOTCHBUD_DATA_DIR elsewhere: env vars
@@ -2603,6 +2624,46 @@ mod tests {
         let mut signed_out = blank_app();
         handle_webmsg(&mut signed_out, webmsg(r#"{"type":"edit_name"}"#));
         assert!(!signed_out.rename);
+    }
+
+    #[test]
+    fn disabled_updater_ignores_web_intents_and_worker_results() {
+        let mut app = blank_app();
+        app.github_updates_enabled = false; // packaged process or identity error
+        assert!(spawn_update_loop(app.hwnd, app.github_updates_enabled).is_none());
+        app.update_version = Some("9.9.9".into());
+        app.update_url = Some("http://127.0.0.1:1/setup.exe".into());
+        // Exercise the actual WebView message entry point, even with stale
+        // release data. Neither action may change state or start work.
+        for intent in [r#"{"type":"check_update"}"#, r#"{"type":"apply_update"}"#] {
+            handle_webmsg(&mut app, webmsg(intent));
+            assert!(!app.update_inflight);
+            assert_eq!(app.update_gen, 0);
+            assert!(app.update_status.is_none());
+        }
+        let before = app.page_state();
+        let available = Box::into_raw(Box::new((
+            0u32,
+            updater::UpdateInfo {
+                version: "10.0.0".into(),
+                url: "http://127.0.0.1:1/new.exe".into(),
+            },
+        )));
+        handle_update_msg(
+            &mut app,
+            WPARAM(UPDATE_AVAILABLE),
+            LPARAM(available as isize),
+        );
+        let status = Box::into_raw(Box::new((0u32, "Checking…".to_owned())));
+        handle_update_msg(&mut app, WPARAM(UPDATE_STATUS), LPARAM(status as isize));
+        let done = Box::into_raw(Box::new(
+            "C:\\notchbud-test\\no-such-dir\\setup.exe".to_owned(),
+        ));
+        handle_update_msg(&mut app, WPARAM(UPDATE_DONE), LPARAM(done as isize));
+        assert_eq!(app.page_state(), before);
+        assert_eq!(app.update_version.as_deref(), Some("9.9.9"));
+        assert!(app.update_status.is_none());
+        assert!(!app.update_inflight);
     }
 
     #[test]

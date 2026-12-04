@@ -479,6 +479,8 @@ pub struct App {
     /// Display thumb for the pending shot: previews in the pill, then
     /// rides the history turn (history keeps the cheap thumb only).
     pub pending_thumb: String,
+    /// Native package-identity decision; false until confirmed unpackaged.
+    pub github_updates_enabled: bool,
     pub update_inflight: bool,
     /// Owner generation of the active manual check (0 = none). Worker
     /// results carry their generation; stale ones are dropped so a late
@@ -530,6 +532,7 @@ impl App {
             pending_delete: String::new(),
             pending_image: String::new(),
             pending_thumb: String::new(),
+            github_updates_enabled: false,
             update_inflight: false,
             update_gen: 0,
             update_version: None,
@@ -683,7 +686,11 @@ impl App {
             .find(|s| s.id == self.pending_delete)
             .map(|s| s.display_title())
             .unwrap_or_default());
-        v["update"] = serde_json::json!({"available": self.update_version.is_some(),"version": self.update_version,"status": self.update_status});
+        v["update"] = if self.github_updates_enabled {
+            serde_json::json!({"enabled": true, "available": self.update_version.is_some(), "version": self.update_version, "status": self.update_status})
+        } else {
+            serde_json::json!({"enabled": false, "available": false, "version": null, "status": null})
+        };
         v.to_string()
     }
 
@@ -869,6 +876,7 @@ mod tests {
     fn update_state_flows_into_page_state() {
         // Up to date: the island shows no glow, no version, no status.
         let mut app = blank_app();
+        app.github_updates_enabled = true;
         let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
         assert_eq!(v["update"]["available"], false);
         assert!(v["update"]["version"].is_null());
@@ -883,6 +891,17 @@ mod tests {
         app.update_status = Some("Downloading v0.9.9…".into());
         let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
         assert_eq!(v["update"]["status"], "Downloading v0.9.9…");
+        assert_eq!(v["update"]["enabled"], true);
+        // A packaged/error state never exposes stale updater affordances.
+        app.github_updates_enabled = false;
+        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
+        assert_eq!(
+            v["update"],
+            serde_json::json!({
+                "enabled": false, "available": false, "version": null, "status": null,
+            })
+        );
+        assert!(!blank_app().github_updates_enabled);
     }
 
     #[test]
