@@ -239,38 +239,21 @@ fn decode_event(v: &Value) -> Option<StreamEvent> {
 
 fn decode_event_for(v: &Value, custom: bool, secret: &str) -> Option<StreamEvent> {
     if let Some(err) = v.get("error") {
-        let fallback = if custom {
-            "The custom endpoint could not complete the request."
-        } else {
-            "Groq could not complete the request."
-        };
         let msg = err["message"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or(fallback);
+            .unwrap_or_else(|| request_error(custom));
         let msg = redact_secret(msg, secret);
-        return Some(StreamEvent::Error(if custom {
-            custom_user_error(&msg)
-        } else {
-            user_error(&msg)
-        }));
+        return Some(StreamEvent::Error(user_error(&msg, custom)));
     }
     let choice = v.get("choices")?.get(0)?;
-    if let Some(delta) = choice["delta"]["content"].as_str() {
-        if !delta.is_empty() {
-            return Some(StreamEvent::Delta(delta.to_owned()));
-        }
-    }
     // Some servers put content under message for non-streaming shapes.
-    if let Some(content) = choice["message"]["content"].as_str() {
-        if !content.is_empty() {
-            return Some(StreamEvent::Delta(content.to_owned()));
-        }
-    }
-    // A finish reason alone never completes the turn: only `data:
-    // [DONE]` does. Treating "stop"/"length" as Done masks a cut-off
-    // stream (EOF without [DONE]) as success.
-    None
+    // A finish reason alone never completes the turn; only data: [DONE] does.
+    ["delta", "message"]
+        .into_iter()
+        .filter_map(|field| choice[field]["content"].as_str())
+        .find(|text| !text.is_empty())
+        .map(|text| StreamEvent::Delta(text.to_owned()))
 }
 
 /// Groq's hosted web search answers carry Exa-style citations (`【2†L26-L30】`).
@@ -284,34 +267,35 @@ pub fn strip_citation_markers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('【') {
-        match rest[start..].find('】') {
-            Some(end) => {
-                let close = start + end + '】'.len_utf8();
-                // Citation spans carry † (e.g. 【2†L26-L30】); anything
-                // else is ordinary bracketed text and stays.
-                if rest[start..close].contains('†') {
-                    out.push_str(&rest[..start]);
-                    rest = &rest[close..];
-                } else {
-                    out.push_str(&rest[..close]);
-                    rest = &rest[close..];
-                }
-            }
-            None => {
-                // Unterminated tail (marker split across stream chunks):
-                // keep it whole; it drops on a later pass once `】`
-                // arrives and only if it cites.
-                out.push_str(rest);
-                rest = "";
-            }
+        let Some(end) = rest[start..].find('】') else {
+            // Keep an unterminated marker until its closing bracket arrives.
+            break;
+        };
+        let close = start + end + '】'.len_utf8();
+        if rest[start..close].contains('†') {
+            out.push_str(&rest[..start]);
+        } else {
+            out.push_str(&rest[..close]);
         }
+        rest = &rest[close..];
     }
     out.push_str(rest);
     out
 }
 
-/// Friendly lines for the slot: quota / invalid key / unreachable.
-fn user_error(raw: &str) -> String {
+const GROQ_LIMIT_MSG: &str = "Groq limit reached for now. Try again later.";
+const CUSTOM_LIMIT_MSG: &str = "The custom provider's limit was reached. Try again later.";
+
+fn request_error(custom: bool) -> &'static str {
+    if custom {
+        "The custom endpoint could not complete the request."
+    } else {
+        "Groq could not complete the request."
+    }
+}
+
+/// Friendly lines for slot errors. Only Groq can trigger model retry or sign-out.
+fn user_error(raw: &str, custom: bool) -> String {
     let low = raw.to_ascii_lowercase();
     let has_any = |needles: &[&str]| needles.iter().any(|n| low.contains(n));
     if has_any(&[
@@ -321,28 +305,37 @@ fn user_error(raw: &str) -> String {
         "unauthorized",
         "invalid_token",
     ]) {
-        AUTH_REJECTED_MSG.into()
-    } else if has_any(&[
-        "usage not included",
+        return if custom {
+            "The custom endpoint rejected the API key. Edit the connection and try again."
+        } else {
+            AUTH_REJECTED_MSG
+        }
+        .into();
+    }
+    if has_any(&[
         "usage_limit",
         "rate limit",
         "rate_limit",
         "quota",
         "limit reached",
-        "tokens per",
-    ]) {
-        "Groq limit reached for now. Try again later.".into()
-    } else if low.contains("model") && has_any(&["not", "decommissioned", "not found"]) {
-        MODEL_UNAVAILABLE_MSG.into()
-    } else {
-        // Truncate long provider text; ellipsis marks the cut.
-        let truncated: String = raw.chars().take(140).collect();
-        if raw.chars().count() > 140 {
-            format!("{truncated}…")
+    ]) || (!custom && has_any(&["usage not included", "tokens per"]))
+    {
+        return if custom {
+            CUSTOM_LIMIT_MSG
         } else {
-            truncated
+            GROQ_LIMIT_MSG
         }
+        .into();
     }
+    if !custom && low.contains("model") && has_any(&["not", "decommissioned"]) {
+        return MODEL_UNAVAILABLE_MSG.into();
+    }
+    let mut chars = raw.chars();
+    let mut message: String = chars.by_ref().take(140).collect();
+    if chars.next().is_some() {
+        message.push('…');
+    }
+    message
 }
 
 // Redact before truncation so even a key crossing the display limit is hidden.
@@ -355,38 +348,7 @@ fn redact_secret(raw: &str, secret: &str) -> String {
 }
 
 fn custom_user_error(raw: &str) -> String {
-    let low = raw.to_ascii_lowercase();
-    if [
-        "invalid_api_key",
-        "invalid api key",
-        "incorrect api key",
-        "unauthorized",
-        "invalid_token",
-    ]
-    .iter()
-    .any(|needle| low.contains(needle))
-    {
-        return "The custom endpoint rejected the API key. Edit the connection and try again."
-            .into();
-    }
-    if [
-        "usage_limit",
-        "rate limit",
-        "rate_limit",
-        "quota",
-        "limit reached",
-    ]
-    .iter()
-    .any(|needle| low.contains(needle))
-    {
-        return "The custom provider's limit was reached. Try again later.".into();
-    }
-    let truncated: String = raw.chars().take(140).collect();
-    if raw.chars().count() > 140 {
-        format!("{truncated}…")
-    } else {
-        truncated
-    }
+    user_error(raw, true)
 }
 
 /// Runs the request on the calling thread (a spawned std::thread in main.rs)
@@ -443,33 +405,25 @@ pub fn stream_chat(
             .unwrap_or(&snippet);
         let redacted = redact_secret(raw, &connection.key);
         let raw = redacted.as_str();
-        let msg = if custom {
-            match status {
-                404 => {
-                    "The custom model or endpoint was not found. Check the base URL and model ID."
-                        .to_owned()
-                }
-                429 => "The custom provider's limit was reached. Try again later.".to_owned(),
-                503 => "The custom provider is unavailable right now. Try again later.".to_owned(),
-                _ => custom_user_error(if raw.is_empty() {
-                    "The custom endpoint could not complete the request."
-                } else {
-                    raw
-                }),
+        let msg = match (status, custom) {
+            (404, true) => {
+                "The custom model or endpoint was not found. Check the base URL and model ID."
             }
-        } else {
-            match status {
-                404 => MODEL_UNAVAILABLE_MSG.to_owned(),
-                429 => "Groq limit reached for now. Try again later.".to_owned(),
-                503 => "Groq is unavailable right now. Try again later.".to_owned(),
-                _ => user_error(if raw.is_empty() {
-                    "Groq could not complete the request."
+            (404, false) => MODEL_UNAVAILABLE_MSG,
+            (429, true) => CUSTOM_LIMIT_MSG,
+            (429, false) => GROQ_LIMIT_MSG,
+            (503, true) => "The custom provider is unavailable right now. Try again later.",
+            (503, false) => "Groq is unavailable right now. Try again later.",
+            _ => {
+                let raw = if raw.is_empty() {
+                    request_error(custom)
                 } else {
                     raw
-                }),
+                };
+                return Err(user_error(raw, custom));
             }
         };
-        return Err(msg);
+        return Err(msg.to_owned());
     }
 
     let reader = std::io::BufReader::new(resp.into_reader());
@@ -492,7 +446,6 @@ fn pump_sse_for<R: BufRead>(
     secret: &str,
 ) -> Result<(), String> {
     let mut line = String::new();
-    let mut completed = false;
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -508,9 +461,8 @@ fn pump_sse_for<R: BufRead>(
             continue;
         }
         if rest == "[DONE]" {
-            completed = true;
             let _ = on(StreamEvent::Done);
-            break;
+            return Ok(());
         }
         let Ok(v) = serde_json::from_str::<Value>(rest) else {
             continue;
@@ -523,20 +475,15 @@ fn pump_sse_for<R: BufRead>(
                 }
             }
             Some(StreamEvent::Done) => {
-                completed = true;
                 let _ = on(StreamEvent::Done);
-                break;
+                return Ok(());
             }
             Some(StreamEvent::Error(m)) => return Err(m),
         }
     }
     // Success only after the terminal marker: an interrupted stream is a
     // failure, not a partial answer.
-    if completed {
-        Ok(())
-    } else {
-        Err("The reply was cut off. Try again.".to_owned())
-    }
+    Err("The reply was cut off. Try again.".to_owned())
 }
 
 #[cfg(test)]

@@ -360,18 +360,12 @@ impl Chat {
     /// Status lines shared by every screen: transient notice and error.
     /// Empty when there is nothing to say.
     pub fn status_text(&self) -> String {
-        let mut lines: Vec<String> = Vec::new();
-        if let Some(n) = &self.notice {
-            if !n.trim().is_empty() {
-                lines.push(n.clone());
-            }
-        }
-        if let Some(e) = &self.error {
-            if !e.trim().is_empty() {
-                lines.push(e.clone());
-            }
-        }
-        lines.join("\n")
+        [self.notice.as_deref(), self.error.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Full page state for `window.notchbud.render(state)`.

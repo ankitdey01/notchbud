@@ -101,16 +101,17 @@ pub fn capture_shot() -> Option<(String, String)> {
     let rgba = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, px)?;
     // Downscale once at most; the thumb derives from the result, never
     // from full resolution a second time.
-    let full = if w > SHOT_MAX_W {
-        DynamicImage::ImageRgba8(resize(
+    let rgba = if w > SHOT_MAX_W {
+        resize(
             &rgba,
             SHOT_MAX_W,
             (h * SHOT_MAX_W / w).max(1),
             FilterType::Triangle,
-        ))
+        )
     } else {
-        DynamicImage::ImageRgba8(rgba)
+        rgba
     };
+    let full = DynamicImage::ImageRgba8(rgba);
     let tw = SHOT_THUMB_W.min(full.width());
     let thumb = full.resize(
         tw,
@@ -118,7 +119,7 @@ pub fn capture_shot() -> Option<(String, String)> {
         FilterType::Triangle,
     );
     let encode = |img: DynamicImage| {
-        let mut png = std::io::Cursor::new(Vec::new());
+        let mut png = Vec::new();
         PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::NoFilter)
             .write_image(
                 img.as_bytes(),
@@ -127,10 +128,7 @@ pub fn capture_shot() -> Option<(String, String)> {
                 img.color().into(),
             )
             .ok()?;
-        Some(format!(
-            "data:image/png;base64,{}",
-            B64.encode(png.into_inner())
-        ))
+        Some(format!("data:image/png;base64,{}", B64.encode(png)))
     };
     Some((encode(full)?, encode(thumb)?))
 }
