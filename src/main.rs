@@ -1603,7 +1603,6 @@ fn submit_chat(app: &mut state::App, raw: &str) {
         })
         .collect();
     let model = app.chat.model.clone();
-    let user_name = app.display_name.clone(); // frozen per turn, like history
     std::thread::spawn(move || unsafe {
         let hwnd = HWND(hwnd as *mut _);
         let cancelled = || cancel.load(Ordering::Relaxed);
@@ -1682,7 +1681,6 @@ fn submit_chat(app: &mut state::App, raw: &str) {
                 &api_key,
                 &current,
                 &session_id,
-                &user_name,
                 &history,
                 shot_ref,
                 |ev| match ev {

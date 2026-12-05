@@ -37,60 +37,6 @@ pub fn greeting_now(name: &str) -> String {
     greeting_for_hour(local_hour(), name)
 }
 
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-/// Pure date-time formatter (clock parts -> unit-testable).
-/// "Tuesday, 18 November 2026, 21:42".
-pub fn format_local_time(
-    day_of_week: u16,
-    day: u16,
-    month: u16,
-    year: u16,
-    hour: u16,
-    minute: u16,
-) -> String {
-    let weekday = WEEKDAYS.get(day_of_week as usize).unwrap_or(&"?");
-    let month = MONTHS.get(month.wrapping_sub(1) as usize).unwrap_or(&"?");
-    format!(
-        "{weekday}, {day} {month} {year}, {:02}:{:02}",
-        hour % 24,
-        minute % 60
-    )
-}
-
-/// Current local date-time as plain text for the model prompt.
-/// Same OS clock as `local_hour` (no extra deps, honors time zone + DST).
-pub fn local_now_text() -> String {
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    format!(
-        "{} local time",
-        format_local_time(t.wDayOfWeek, t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,17 +73,5 @@ mod tests {
             "Good Evening, anne-marie"
         );
         assert_eq!(greeting_for_hour(19, "o'brien"), "Good Evening, o'brien");
-    }
-
-    #[test]
-    fn local_time_formats_plainly() {
-        assert_eq!(
-            format_local_time(2, 18, 11, 2026, 21, 42),
-            "Tuesday, 18 November 2026, 21:42"
-        );
-        assert_eq!(
-            format_local_time(0, 1, 1, 2023, 5, 7),
-            "Sunday, 1 January 2023, 05:07"
-        );
     }
 }
