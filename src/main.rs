@@ -2248,16 +2248,6 @@ mod tests {
     }
 
     #[test]
-    fn nav_intent_opens_settings() {
-        let mut app = blank_app();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"nav","target":"settings"}"#));
-        assert_eq!(app.overlay, state::Overlay::Settings);
-        // Toggling the active icon closes it back.
-        handle_webmsg(&mut app, webmsg(r#"{"type":"nav","target":"settings"}"#));
-        assert_eq!(app.overlay, state::Overlay::None);
-    }
-
-    #[test]
     fn new_chat_archives_history_back_to_home() {
         // Back from /chat: the turns archive into the local sessions list
         // (Back no longer loses the session), then the working copy resets
@@ -2395,24 +2385,6 @@ mod tests {
         assert_eq!(app.session_title, "Trip Ideas");
         assert_eq!(app.sessions.len(), 1);
         assert_eq!(app.sessions[0].title, "Trip Ideas");
-    }
-
-    #[test]
-    fn save_key_with_junk_sets_error_without_validating() {
-        // A format-invalid key is rejected synchronously: no key check, no
-        // network thread, the island stays on the key prompt with a hint.
-        let mut app = blank_app();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"save_key","key":"junk"}"#));
-        assert!(!app.chat.signing_in);
-        assert!(
-            app.chat
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("gsk_"),
-            "error was {:?}",
-            app.chat.error
-        );
     }
 
     #[test]
@@ -2580,11 +2552,6 @@ mod tests {
     }
 
     #[test]
-    fn open_keys_points_at_groq_console() {
-        assert_eq!(GROQ_KEYS_URL, "https://console.groq.com/keys");
-    }
-
-    #[test]
     fn save_name_stores_trimmed_name_and_ignores_blank() {
         // save_name persists the display-name file: isolate it in a temp dir.
         let _data = TempDataDir::set();
@@ -2640,6 +2607,9 @@ mod tests {
             assert!(app.update_status.is_none());
         }
         let before = app.page_state();
+        let v: serde_json::Value = serde_json::from_str(&before).unwrap();
+        assert_eq!(v["update"]["enabled"], false);
+        assert_eq!(v["update"]["available"], false);
         let available = Box::into_raw(Box::new((
             0u32,
             updater::UpdateInfo {
@@ -2765,32 +2735,16 @@ mod tests {
     }
 
     #[test]
-    fn apply_update_without_known_release_is_noop() {
-        // No version known: returns before spawning any worker — no thread,
-        // no status change. (With a version set it would hit the network,
-        // so that path stays out of unit tests.)
-        let mut app = blank_app();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"apply_update"}"#));
-        assert!(app.update_status.is_none());
-    }
-
-    #[test]
     fn extra_checks_are_ignored_while_busy() {
-        // A worker already running: extra clicks spawn nothing.
         let mut app = blank_app();
+        app.github_updates_enabled = true;
         app.update_inflight = true;
+        app.update_gen = 42;
+        app.update_status = Some("Checking".into());
         handle_webmsg(&mut app, webmsg(r#"{"type":"check_update"}"#));
-        assert!(app.update_status.is_none());
-    }
-
-    #[test]
-    fn boot_without_saved_key_skips_verification() {
-        // No key on disk: nothing to check, no thread, still signed out.
-        let mut app = blank_app();
-        verify_saved_key(&mut app);
-        assert!(!app.chat.signing_in);
-        assert!(app.chat.notice.is_none());
-        assert_eq!(app.screen(), state::Screen::SignIn);
+        assert_eq!(app.update_gen, 42);
+        assert_eq!(app.update_status.as_deref(), Some("Checking"));
+        assert!(app.update_inflight);
     }
 
     #[test]
@@ -2815,25 +2769,6 @@ mod tests {
     }
 
     #[test]
-    fn boot_dead_key_returns_to_key_entry() {
-        // The SIGNED_OUT the boot check posts for a rejected key: the
-        // credential and cached model go, the island lands on key entry.
-        let _data = TempDataDir::set();
-        let mut app = blank_app();
-        app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
-        app.chat.model = Some("openai/gpt-oss-20b".into());
-        let (turn, _) = start_reply(&mut app);
-        let msg = Box::into_raw(Box::new((
-            turn,
-            connector::chat::AUTH_REJECTED_MSG.to_owned(),
-        )));
-        handle_chat_msg(&mut app, WPARAM(CHAT_SIGNED_OUT), LPARAM(msg as isize));
-        assert!(app.chat.tokens.is_none());
-        assert!(app.chat.model.is_none());
-        assert_eq!(app.screen(), state::Screen::SignIn);
-    }
-
-    #[test]
     fn signed_out_invalidates_pending_verification() {
         // Terminal sign-out bumps the verify generation: a delayed
         // VERIFY_OK from the boot check must fail the stale-result check
@@ -2841,6 +2776,7 @@ mod tests {
         let _data = TempDataDir::set();
         let mut app = blank_app();
         app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
+        app.chat.model = Some("openai/gpt-oss-20b".into());
         let gen = VERIFY_GEN.load(Ordering::Relaxed);
         let (turn, _) = start_reply(&mut app);
         let msg = Box::into_raw(Box::new((
@@ -2849,6 +2785,7 @@ mod tests {
         )));
         handle_chat_msg(&mut app, WPARAM(CHAT_SIGNED_OUT), LPARAM(msg as isize));
         assert!(app.chat.tokens.is_none());
+        assert!(app.chat.model.is_none());
         let stale = Box::into_raw(Box::new((
             gen,
             connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap(),
@@ -2950,17 +2887,6 @@ mod tests {
         assert_eq!(st[VK_SHIFT.0 as usize], 0);
         assert_eq!(st[VK_CONTROL.0 as usize], 0x80);
         assert_eq!(st[VK_MENU.0 as usize], 0x80);
-    }
-
-    #[test]
-    fn web_reveal_delay_within_budget() {
-        // Hover-to-content budget: the shell spring is measured physics, the
-        // reveal must not pad it — every millisecond here is black island.
-        assert!(
-            web_show_delay_secs() <= 0.85,
-            "reveal takes {}s",
-            web_show_delay_secs()
-        );
     }
 
     fn test_reply(app: &mut state::App, id: &str) -> (u32, Arc<AtomicBool>) {

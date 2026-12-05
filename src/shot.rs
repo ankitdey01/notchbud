@@ -134,23 +134,3 @@ pub fn capture_shot() -> Option<(String, String)> {
     };
     Some((encode(full)?, encode(thumb)?))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capture_produces_png_pair_when_a_desktop_exists() {
-        // Headless CI has no screen: skip, don't fail.
-        let Some((full, thumb)) = capture_shot() else {
-            eprintln!("[shot] no desktop — skipping capture test");
-            return;
-        };
-        for url in [&full, &thumb] {
-            assert!(url.starts_with("data:image/png;base64,"));
-            // PNG magic after the prefix (iVBORw0KGgo = 89 50 4E 47 0D 0A 1A 0A).
-            assert!(url["data:image/png;base64,".len()..].starts_with("iVBORw0KGgo"));
-        }
-        assert!(thumb.len() < full.len(), "thumb must stay the cheap one");
-    }
-}

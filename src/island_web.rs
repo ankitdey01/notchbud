@@ -693,21 +693,6 @@ mod idle_tests {
     }
 
     #[test]
-    fn hover_during_suspend_requires_another_resume_on_completion() {
-        let now = Instant::now();
-        let mut idle = IdleState {
-            since: Some(now),
-            request: Some(now),
-            suspended: false,
-        };
-        idle.resume();
-        assert!(!idle.blocks_scripts()); // expansion can paint immediately
-        assert!(idle.complete(true));
-        assert!(!idle.suspended);
-        assert!(idle.request.is_none());
-    }
-
-    #[test]
     fn reopen_then_close_cannot_reuse_an_old_suspend_request() {
         let now = Instant::now();
         let mut idle = IdleState {

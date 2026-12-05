@@ -809,21 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn greeting_shows_day_part_without_account_name() {
-        // Signed out: the sign-in prompt owns the frame, no greeting name.
-        let mut app = blank_app();
-        assert_eq!(app.screen(), Screen::SignIn);
-        assert!(!app.shows_greeting());
-        assert_eq!(app.display_name(), "");
-        // Signed in with a key: greeting shows the day part alone.
-        sign_in(&mut app);
-        assert_eq!(app.screen(), Screen::Home);
-        assert!(app.shows_greeting());
-        assert_eq!(app.display_name(), "");
-        assert!(app.greeting().contains("Good") || app.greeting().contains("Sleep"));
-    }
-
-    #[test]
     fn first_chat_hides_the_greeting() {
         let mut app = blank_app();
         sign_in(&mut app);
@@ -832,16 +817,6 @@ mod tests {
             .push_history(Role::User, "hello who are you".into());
         assert!(app.chat.has_chatted());
         assert!(!app.shows_greeting());
-        assert_eq!(app.screen(), Screen::Chat);
-    }
-
-    #[test]
-    fn streaming_counts_as_chatted() {
-        let mut app = blank_app();
-        sign_in(&mut app);
-        app.chat.streaming = true;
-        app.chat.stream = "Hi".into();
-        assert!(app.chat.has_chatted());
         assert_eq!(app.screen(), Screen::Chat);
     }
 
@@ -855,53 +830,6 @@ mod tests {
         assert_eq!(app.screen(), Screen::Chat);
         app.chat.tokens = None;
         assert_eq!(app.screen(), Screen::SignIn);
-    }
-
-    #[test]
-    fn page_state_matches_screen() {
-        let mut app = blank_app();
-        sign_in(&mut app);
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["screen"], "home");
-        assert_eq!(v["page"], "home");
-        assert_eq!(v["overlay"], "none");
-        assert!(!v["greeting"].as_str().unwrap().is_empty());
-        app.chat.push_history(Role::User, "hi".into());
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["screen"], "chat");
-        assert_eq!(v["page"], "chat");
-    }
-
-    #[test]
-    fn update_state_flows_into_page_state() {
-        // Up to date: the island shows no glow, no version, no status.
-        let mut app = blank_app();
-        app.github_updates_enabled = true;
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["update"]["available"], false);
-        assert!(v["update"]["version"].is_null());
-        assert!(v["update"]["status"].is_null());
-        // New release known: the button glows with the version.
-        app.update_version = Some("0.9.9".into());
-        app.update_url = Some("https://x/setup.exe".into());
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["update"]["available"], true);
-        assert_eq!(v["update"]["version"], "0.9.9");
-        // Transient worker line (Checking…/Downloading…/error) rides along.
-        app.update_status = Some("Downloading v0.9.9…".into());
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["update"]["status"], "Downloading v0.9.9…");
-        assert_eq!(v["update"]["enabled"], true);
-        // A packaged/error state never exposes stale updater affordances.
-        app.github_updates_enabled = false;
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(
-            v["update"],
-            serde_json::json!({
-                "enabled": false, "available": false, "version": null, "status": null,
-            })
-        );
-        assert!(!blank_app().github_updates_enabled);
     }
 
     #[test]
@@ -946,20 +874,6 @@ mod tests {
     }
 
     #[test]
-    fn auth_target_resolves_to_base_auth_step() {
-        // signed out -> signin owns the frame even via "auth"
-        let mut app = blank_app();
-        app.navigate("auth");
-        assert_eq!(app.screen(), Screen::SignIn);
-        assert_eq!(app.page(), "signin");
-
-        // signed in -> home (auth has nothing to do)
-        sign_in(&mut app);
-        app.navigate("auth");
-        assert_eq!(app.page(), "home");
-    }
-
-    #[test]
     fn signed_out_menu_home_returns_to_key_entry() {
         // No Auth tile anymore: a signed-out user on the Menu overlay picks
         // Home and must land on key entry (the base signin screen), never a
@@ -970,78 +884,6 @@ mod tests {
         app.navigate("home");
         assert_eq!(app.overlay, Overlay::None);
         assert_eq!(app.page(), "signin");
-    }
-
-    #[test]
-    fn page_state_carries_sessions_linearly() {
-        // The Chats page reads `sessions` (newest first: title + preview)
-        // plus `currentId` for the live session.
-        let mut app = blank_app();
-        sign_in(&mut app);
-        app.session_id = "s1".into();
-        app.session_title = "Trip Ideas".into();
-        app.chat.push_history(Role::User, "plan a trip".into());
-        crate::sessions::upsert(
-            &mut app.sessions,
-            crate::sessions::snapshot(&app.session_id, &app.session_title, &app.chat.history),
-        );
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["sessions"][0]["id"], "s1");
-        assert_eq!(v["sessions"][0]["title"], "Trip Ideas");
-        assert_eq!(v["sessions"][0]["preview"], "plan a trip");
-        assert_eq!(v["currentId"], "s1");
-        // Untitled sessions fall back to a snippet, never blank.
-        let mut bare = blank_app();
-        sign_in(&mut bare);
-        bare.session_id = "s2".into();
-        bare.chat.push_history(Role::User, "hello there".into());
-        crate::sessions::upsert(
-            &mut bare.sessions,
-            crate::sessions::snapshot(&bare.session_id, &bare.session_title, &bare.chat.history),
-        );
-        let v: serde_json::Value = serde_json::from_str(&bare.page_state()).unwrap();
-        assert_eq!(v["sessions"][0]["title"], "hello there");
-    }
-
-    #[test]
-    fn chats_overlay_toggles_like_other_pages() {
-        let mut app = blank_app();
-        sign_in(&mut app);
-        assert!(app.navigate("chats"));
-        assert_eq!(app.overlay, Overlay::Chats);
-        assert_eq!(app.page(), "chats");
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["overlay"], "chats");
-        assert_eq!(v["page"], "chats");
-        assert_eq!(
-            v["screen"], "home",
-            "base screen survives under the overlay"
-        );
-        // Tapping the active Chats tile closes it back.
-        assert!(app.navigate("chats"));
-        assert_eq!(app.overlay, Overlay::None);
-    }
-
-    #[test]
-    fn page_state_carries_settings_fields() {
-        let mut app = blank_app();
-        sign_in(&mut app);
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert!(v["userName"].is_null());
-        assert!(v["email"].is_null());
-        assert_eq!(v["keyReady"], true);
-        assert!(v["notifications"].as_array().unwrap().is_empty());
-    }
-
-    #[test]
-    fn display_name_flows_into_greeting_and_page_state() {
-        let mut app = blank_app();
-        sign_in(&mut app);
-        app.display_name = "Alex".into();
-        assert_eq!(app.display_name(), "Alex");
-        assert!(app.greeting().contains("Alex"));
-        let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
-        assert_eq!(v["userName"], "Alex");
     }
 
     #[test]

@@ -459,18 +459,13 @@ mod tests {
     #[test]
     fn key_format_gates_typos() {
         assert!(is_valid_key_format("gsk_1234567890abcdef"));
-        assert!(ApiKey::new("  gsk_1234567890abcdef  ").is_some());
+        let padded = ApiKey::new("  gsk_1234567890abcdef  ").unwrap();
+        assert_eq!(padded.key, "gsk_1234567890abcdef");
         assert!(ApiKey::new("").is_none());
         assert!(ApiKey::new("sk-abc").is_none());
         assert!(ApiKey::new("gsk_short").is_none());
         assert!(ApiKey::new("gsk_has space 1234567890").is_none());
         assert!(ApiKey::new("https://console.groq.com/keys").is_none());
-    }
-
-    #[test]
-    fn api_key_trims_before_store_shape() {
-        let k = ApiKey::new("  gsk_1234567890abcdef  ").unwrap();
-        assert_eq!(k.key, "gsk_1234567890abcdef");
     }
 
     #[test]

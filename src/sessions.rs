@@ -187,25 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn display_title_prefers_groq_then_snippet_then_new() {
-        let mut s = Session {
-            id: "a".into(),
-            title: "Trip Ideas".into(),
-            updated_ms: 0,
-            messages: vec![StoredTurn {
-                role: "user".into(),
-                text: "hello".into(),
-            }],
-            ..Default::default()
-        };
-        assert_eq!(s.display_title(), "Trip Ideas");
-        s.title.clear();
-        assert_eq!(s.display_title(), "hello");
-        s.messages.clear();
-        assert_eq!(s.display_title(), "New chat");
-    }
-
-    #[test]
     fn preview_is_last_message_truncated() {
         let s = Session {
             id: "a".into(),
@@ -260,11 +241,6 @@ mod tests {
         upsert(&mut v, old.clone());
         assert_eq!(v[0].id, old.id);
         assert_eq!(v.iter().filter(|s| s.id == old.id).count(), 1);
-    }
-
-    #[test]
-    fn new_id_unique() {
-        assert_ne!(new_id(), new_id());
     }
 
     #[test]

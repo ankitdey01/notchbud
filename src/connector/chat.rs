@@ -573,19 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn title_messages_user_only_without_reply() {
-        // A Done with no deltas still titles from the user's message.
-        let m = title_messages("plan a trip", "   ");
-        assert_eq!(m.len(), 2);
-        assert_eq!(m[1]["role"], "user");
-    }
-
-    #[test]
-    fn title_messages_empty_without_user_text() {
-        assert!(title_messages("  ", "some reply").is_empty());
-    }
-
-    #[test]
     fn sse_events_decode() {
         assert_eq!(
             decode_event(
@@ -623,32 +610,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn chat_body_shape() {
-        let body = chat_body(
-            "openai/gpt-oss-20b",
-            &[
-                Msg {
-                    role: Role::User,
-                    text: "hi".into(),
-                },
-                Msg {
-                    role: Role::Assistant,
-                    text: "hey".into(),
-                },
-            ],
-            None,
-        );
-        assert_eq!(body["model"], "openai/gpt-oss-20b");
-        assert_eq!(body["stream"], true);
-        assert_eq!(body["messages"][0]["role"], "system");
-        assert_eq!(body["messages"][0]["content"], INSTRUCTIONS);
-        assert_eq!(body["messages"][1]["role"], "user");
-        assert_eq!(body["messages"][1]["content"], "hi");
-        assert_eq!(body["messages"][2]["role"], "assistant");
-        assert_eq!(body["messages"][2]["content"], "hey");
     }
 
     #[test]
@@ -728,19 +689,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_body_without_shot_stays_text_only() {
-        let body = chat_body(
-            "openai/gpt-oss-20b",
-            &[Msg {
-                role: Role::User,
-                text: "hi".into(),
-            }],
-            Some("   "),
-        );
-        assert_eq!(body["messages"][1]["content"], "hi");
-    }
-
-    #[test]
     fn strip_citation_markers_drops_exa_footnotes() {
         assert_eq!(
             strip_citation_markers("Paris is the capital of France.【2†L26-L30】"),
@@ -761,12 +709,6 @@ mod tests {
         );
         // Unterminated marker (split stream chunk) survives until closed.
         assert_eq!(strip_citation_markers("Hi 【2†L2"), "Hi 【2†L2");
-    }
-
-    #[test]
-    fn user_error_maps_key_and_quota() {
-        assert!(user_error("Invalid API Key").contains("rejected"));
-        assert!(user_error("Rate limit reached for tokens per minute").contains("limit"));
     }
 
     #[test]

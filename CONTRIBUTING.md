@@ -46,12 +46,24 @@ cargo test
 
 `cargo test` is what CI runs on every push and PR. Keep PRs focused, one change per PR, and describe how you tested it.
 
+## Test signal
+
+Keep tests that catch realistic product regressions: credential leakage, stream parsing,
+stale replies, session persistence, installer safety, and native input routing. A new
+test should name the failure it catches and why existing coverage misses it.
+
+Avoid assertions that restate constants or types, pin source-code spelling or cosmetic
+CSS values, duplicate a broader behavior test, or silently pass when local artifacts or
+a desktop are missing. Use injected time for state transitions; keep live network,
+desktop, and installer checks out of the default suite. The installer end-to-end test
+remains explicitly opt-in. Do not remove a useful regression just because it is small.
+
 ## UI changes
 
 - The island viewport is small. Always verify visual changes at real content size, never in a tall desktop viewport. Anchoring bugs only show at true height.
 - The island sizing constants live in `src/state.rs`. Read them before touching `ui/`.
 - Keep chat bubbles hugging their text and single line text roomy enough that descenders are not clipped.
-- Page contracts are enforced by tests: every `{type: "..."}` intent the page posts needs a Rust arm in `handle_webmsg` (`posted_intents_have_rust_handlers`), and every `el("...")` lookup needs a matching `id` in `index.html` (`js_element_ids_exist_in_html`). Layout invariants (overlay fills, centered screens, stable step sizes) live in `tests/island_layout.rs` — extend them when you add a page or step.
+- Page contracts are enforced by tests: every `{type: "..."}` intent the page posts needs a Rust arm in `handle_webmsg` (`posted_intents_have_rust_handlers`), and every `el("...")` lookup needs a matching `id` in `index.html` (`js_element_ids_exist_in_html`). Keep the descender-clipping regressions in `tests/island_layout.rs`; verify other layout changes at the real island viewport.
 - Never expose secrets to the page: `page_state`/`ui_state` must carry config, never keys (see `custom_ui_state_exposes_config_but_never_key`).
 
 ## Installer

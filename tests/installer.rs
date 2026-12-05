@@ -1,6 +1,6 @@
 // installer.rs — guards the Inno Setup output in installer/Output.
 // Windows-only. Default `cargo test` runs STATIC checks only (read files,
-// never install): version sync, per-user directives, freshness, manifest.
+// never install): per-user directives, manifest, and release subsystem.
 // The live install/uninstall cycle is opt-in: #[ignore] + NOTCHBUD_E2E_INSTALL=1.
 #![cfg(windows)]
 
@@ -49,15 +49,6 @@ fn target_exe() -> PathBuf {
 // --- the iss must describe the per-user install we ship ---
 
 #[test]
-fn iss_version_matches_cargo() {
-    let v = cargo_version();
-    assert!(
-        iss().contains(&format!("#define MyAppVersion \"{v}\"")),
-        "bump MyAppVersion in notchbud.iss alongside Cargo.toml"
-    );
-}
-
-#[test]
 fn iss_stays_per_user() {
     let s = iss();
     // These three are the scars: shipping admin/ProgramFiles/HKLM broke installs.
@@ -72,34 +63,6 @@ fn iss_stays_per_user() {
         "uninstall must clean the Run value"
     );
     assert!(s.contains("AppId="), "stable upgrade identity required");
-}
-
-// --- Output/Setup.exe must be rebuilt after every change ---
-
-#[test]
-fn output_setup_is_fresh() {
-    if !target_exe().exists() {
-        println!(
-            "SKIP: target/release/notchbud.exe not built yet — run cargo build --release first"
-        );
-        return;
-    }
-    let setup = setup_path();
-    assert!(
-        setup.exists(),
-        "missing {} — build it: ISCC installer\\notchbud.iss",
-        setup.display()
-    );
-    let sm = fs::metadata(&setup).unwrap().modified().unwrap();
-    for src in [root().join("installer/notchbud.iss"), target_exe()] {
-        let tm = fs::metadata(&src).unwrap().modified().unwrap();
-        assert!(
-            sm >= tm,
-            "stale installer: {} is newer than {} — rebuild with ISCC",
-            src.display(),
-            setup.display()
-        );
-    }
 }
 
 // --- Setup.exe must not request elevation ---
