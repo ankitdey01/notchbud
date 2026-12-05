@@ -56,7 +56,6 @@ fn main() {
         &connection,
         &model,
         "quota-spike",
-        "",
         &history,
         None,
         |ev| match ev {

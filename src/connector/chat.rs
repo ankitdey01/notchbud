@@ -20,8 +20,8 @@ pub const AUTH_REJECTED_MSG: &str = "Your Old Groq API key was rejected, enter a
 /// the next catalog model once. Never clears the credential.
 pub const MODEL_UNAVAILABLE_MSG: &str = "This model is not available — trying another helps.";
 
-/// Everything chat sends is text; keep instructions plain.
-const INSTRUCTIONS: &str = "You are notchbud, the tiny assistant inside a notch island on the desktop. Answer in one or two short plain-text sentences — no markdown, no lists.";
+/// Keep the same system message across turns and providers for prefix caching.
+const INSTRUCTIONS: &str = "You are notchbud, the tiny assistant inside a notch island on the desktop. Answer in one or two short plain-text sentences — no markdown, no lists. If the browser_search tool is available, use it when the answer needs current or external facts.";
 
 /// Separate title prompt: fired once per session, after the first reply
 /// lands, so the Chats page can label it. Sees both sides — the user's
@@ -179,35 +179,18 @@ fn supports_browser_search(model: &str) -> bool {
     matches!(model.trim(), "openai/gpt-oss-20b" | "openai/gpt-oss-120b")
 }
 
-/// The Groq chat body: system instructions + short history, streamed.
-/// The saved display name rides the system prompt when set, so the model
-/// knows who it is talking to. Nothing stored server-side; the whole
-/// context rides every request. `image` (a PNG data URL from the camera
-/// button) attaches to the latest user turn as an image_url part and is
-/// strictly one-shot — history itself stays text-only.
-pub fn chat_body(model: &str, user_name: &str, history: &[Msg], image: Option<&str>) -> Value {
-    chat_body_for_provider(model, user_name, history, image, true)
+/// Stream static instructions and the recent history on each request.
+/// A screenshot attaches only to the latest user turn; history stays text-only.
+pub fn chat_body(model: &str, history: &[Msg], image: Option<&str>) -> Value {
+    chat_body_for_provider(model, history, image, true)
 }
 
 pub fn chat_body_for_provider(
     model: &str,
-    user_name: &str,
     history: &[Msg],
     image: Option<&str>,
     groq: bool,
 ) -> Value {
-    let user_name = user_name.trim();
-    let mut instructions = INSTRUCTIONS.to_owned();
-    if groq && supports_browser_search(model) {
-        instructions.push_str(" You have the browser_search tool; use it when the answer needs current or external facts.");
-    }
-    instructions.push_str(&format!(
-        " The current local date and time is {}.",
-        crate::user::local_now_text()
-    ));
-    if !user_name.is_empty() {
-        instructions.push_str(&format!(" The user's name is {user_name}."));
-    }
     // The camera shot rides the latest user turn only: text plus an
     // image_url part. Older turns stay plain text.
     let shot: Option<(usize, &str)> = image.filter(|s| !s.trim().is_empty()).and_then(|url| {
@@ -217,7 +200,7 @@ pub fn chat_body_for_provider(
             .map(|i| (i, url))
     });
     let mut messages = Vec::with_capacity(history.len() + 1);
-    messages.push(json!({"role": "system", "content": instructions}));
+    messages.push(json!({"role": "system", "content": INSTRUCTIONS}));
     for (i, m) in history.iter().enumerate() {
         if let Some((at, url)) = shot {
             if i == at {
@@ -413,7 +396,6 @@ pub fn stream_chat(
     connection: &ApiKey,
     model: &str,
     session_id: &str,
-    user_name: &str,
     history: &[Msg],
     image: Option<&str>,
     on: impl FnMut(StreamEvent) -> bool,
@@ -434,7 +416,7 @@ pub fn stream_chat(
     if connection.is_opencode_go() && !session_id.trim().is_empty() {
         req = req.set("x-opencode-session", &format!("ses_{session_id}"));
     }
-    let body = chat_body_for_provider(model, user_name, history, image, !custom);
+    let body = chat_body_for_provider(model, history, image, !custom);
     let resp = match req.send_string(&body.to_string()) {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
@@ -647,7 +629,6 @@ mod tests {
     fn chat_body_shape() {
         let body = chat_body(
             "openai/gpt-oss-20b",
-            "Alex",
             &[
                 Msg {
                     role: Role::User,
@@ -663,12 +644,7 @@ mod tests {
         assert_eq!(body["model"], "openai/gpt-oss-20b");
         assert_eq!(body["stream"], true);
         assert_eq!(body["messages"][0]["role"], "system");
-        let sys = body["messages"][0]["content"].as_str().unwrap();
-        assert!(sys.contains("notchbud"));
-        assert!(
-            sys.contains("Alex"),
-            "the model must know who it is talking to, got: {sys}"
-        );
+        assert_eq!(body["messages"][0]["content"], INSTRUCTIONS);
         assert_eq!(body["messages"][1]["role"], "user");
         assert_eq!(body["messages"][1]["content"], "hi");
         assert_eq!(body["messages"][2]["role"], "assistant");
@@ -676,25 +652,30 @@ mod tests {
     }
 
     #[test]
-    fn chat_body_without_name_sends_base_instructions() {
-        let body = chat_body(
-            "llama-3.3-70b-versatile",
-            "",
-            &[Msg {
-                role: Role::User,
-                text: "hi".into(),
-            }],
-            None,
-        );
-        let sys = body["messages"][0]["content"].as_str().unwrap();
-        assert!(
-            !sys.contains("name"),
-            "nameless users send the base instructions, nothing else, got: {sys}"
-        );
-        assert!(
-            body.get("tools").is_none(),
-            "unsupported models chat exactly as before, no tools attached"
-        );
+    fn chat_body_keeps_system_and_history_prefix_stable() {
+        let mut history = vec![Msg {
+            role: Role::User,
+            text: "first prompt".into(),
+        }];
+        let first = chat_body("openai/gpt-oss-20b", &history, None);
+        history.push(Msg {
+            role: Role::Assistant,
+            text: "first reply".into(),
+        });
+        history.push(Msg {
+            role: Role::User,
+            text: "follow-up".into(),
+        });
+        let next = chat_body("openai/gpt-oss-20b", &history, None);
+        let other_model = chat_body("qwen/qwen3.8-27b", &history, None);
+        let custom = chat_body_for_provider("custom-model", &history, None, false);
+        let first_messages = first["messages"].as_array().unwrap();
+        let next_messages = next["messages"].as_array().unwrap();
+        assert!(next_messages.starts_with(first_messages));
+        assert_eq!(next["messages"][0], other_model["messages"][0]);
+        assert_eq!(next["messages"][0], custom["messages"][0]);
+        assert!(other_model.get("tools").is_none());
+        assert!(custom.get("tools").is_none());
     }
 
     #[test]
@@ -702,7 +683,6 @@ mod tests {
         for model in ["openai/gpt-oss-20b", "openai/gpt-oss-120b"] {
             let body = chat_body(
                 model,
-                "",
                 &[Msg {
                     role: Role::User,
                     text: "who won yesterday?".into(),
@@ -711,15 +691,7 @@ mod tests {
             );
             assert_eq!(body["tools"], json!([{"type": "browser_search"}]));
             assert_eq!(body["tool_choice"], "auto");
-            let sys = body["messages"][0]["content"].as_str().unwrap();
-            assert!(
-                sys.contains("browser_search"),
-                "the model must know search is available, got: {sys}"
-            );
-            assert!(
-                sys.contains("local date and time is") && sys.contains("local time"),
-                "every turn carries the local clock, got: {sys}"
-            );
+            assert_eq!(body["messages"][0]["content"], INSTRUCTIONS);
         }
     }
 
@@ -728,7 +700,6 @@ mod tests {
         let url = "data:image/png;base64,AAA";
         let body = chat_body(
             "qwen/qwen3.8-27b",
-            "",
             &[
                 Msg {
                     role: Role::User,
@@ -760,7 +731,6 @@ mod tests {
     fn chat_body_without_shot_stays_text_only() {
         let body = chat_body(
             "openai/gpt-oss-20b",
-            "",
             &[Msg {
                 role: Role::User,
                 text: "hi".into(),
@@ -838,7 +808,6 @@ mod tests {
     fn custom_body_never_enables_groq_browser_search() {
         let body = chat_body_for_provider(
             "openai/gpt-oss-20b",
-            "",
             &[Msg {
                 role: Role::User,
                 text: "current news".into(),
@@ -848,10 +817,7 @@ mod tests {
         );
         assert!(body.get("tools").is_none());
         assert!(body.get("tool_choice").is_none());
-        assert!(!body["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("browser_search"));
+        assert_eq!(body["messages"][0]["content"], INSTRUCTIONS);
     }
 
     #[test]
