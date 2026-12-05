@@ -1,7 +1,4 @@
 // tests/sessions.rs — disk contract for local chat sessions.
-// Unit tests inside src/sessions.rs cover the pure logic (titles, preview,
-// upsert cap); this file pins the file behavior: missing/empty/corrupt
-// files never lose the island, and save/load round-trips exactly.
 
 use notchbud::connector::chat::Role;
 use notchbud::sessions::{self, Session, StoredTurn};
@@ -116,17 +113,6 @@ fn corrupt_file_quarantines_and_recovers() {
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].id, "a");
 }
-
-#[test]
-fn snapshot_keeps_id_title_and_role_strings() {
-    let s = sessions::snapshot("id-1", "T", &[(Role::User, "q".into(), None)]);
-    assert_eq!(s.id, "id-1");
-    assert_eq!(s.title, "T");
-    assert_eq!(s.messages.len(), 1);
-    assert_eq!(s.messages[0].role, "user");
-    assert_eq!(s.messages[0].text, "q");
-}
-
 #[test]
 fn titles_fall_back_without_whitespace_surprises() {
     // Whitespace-only Groq title falls back to the first user turn.

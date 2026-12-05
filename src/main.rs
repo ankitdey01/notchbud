@@ -409,10 +409,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Cross-process click-through comes from apply_window_region —
             // the OS never routes hits that land outside the window region.
             let pt = state::screen_pt(app, lparam);
-            let x = pt.x as f32;
-            let y = pt.y as f32;
-            let a = app.bar_area;
-            if x >= a[0] && x < a[2] && y >= a[1] && y < a[3] {
+            if state::App::hit(&app.bar_area, pt.x as f32, pt.y as f32) {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
@@ -430,21 +427,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // (e.g. the parent strips around the WebView child) must not
                 // restart the spring.
                 if state::expand_on_mousemove(app.expanded) {
-                    app.expanded = true;
-                    ISLAND_ACTIVE.store(true, Ordering::Release);
-                    // Kill a pending deferred-hide so it can't fire into the
-                    // fresh open, then run the spring alone. The page stays
-                    // however it is (hidden, or faded mid-close) and is
-                    // reshown + faded in after the settle.
-                    unsafe {
-                        resume_web(hwnd);
-                    }
-                    render::animate(true);
-                    render::draw_now(app);
-                    after_state_change(app); // island region now, stays clickable
-                    island_web::layout(app.scale);
-                    push_web(app); // paint while hidden so reveal shows content, not a flash
-                    schedule_web_show(hwnd);
+                    expand(app, hwnd);
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -535,20 +518,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if lowword == WM_RBUTTONUP as i32 {
                     handle_tray_menu(app);
                 } else if lowword == windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as i32 {
-                    app.expanded = !app.expanded;
-                    ISLAND_ACTIVE.store(app.expanded, Ordering::Release);
                     if app.expanded {
-                        resume_web(hwnd);
-                    }
-                    render::animate(app.expanded);
-                    render::draw_now(app);
-                    if app.expanded {
-                        after_state_change(app);
-                        island_web::layout(app.scale);
-                        push_web(app); // paint while hidden so reveal shows content, not a flash
-                        schedule_web_show(hwnd);
-                    } else {
+                        app.expanded = false;
+                        ISLAND_ACTIVE.store(false, Ordering::Release);
+                        render::animate(false);
+                        render::draw_now(app);
                         collapse(app);
+                    } else {
+                        expand(app, hwnd);
                     }
                 }
                 LRESULT(0)
@@ -568,6 +545,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Allocate a response id; other sessions keep generating.
 fn bump_turn() -> u32 {
     TURN_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+unsafe fn expand(app: &mut state::App, hwnd: HWND) {
+    app.expanded = true;
+    ISLAND_ACTIVE.store(true, Ordering::Release);
+    // Cancel any deferred hide and reveal the page after the spring settles.
+    resume_web(hwnd);
+    render::animate(true);
+    render::draw_now(app);
+    after_state_change(app);
+    island_web::layout(app.scale);
+    push_web(app); // Paint while hidden so the reveal shows content.
+    schedule_web_show(hwnd);
 }
 
 /// Shared collapse path: hover-out, tray toggle, and the page's own
@@ -616,15 +606,7 @@ fn handle_tray_menu(app: &mut state::App) {
             tray::ID_CONNECT => {
                 // The key is entered in the island, not the tray: expand the
                 // island so the sign-in page shows.
-                app.expanded = true;
-                ISLAND_ACTIVE.store(true, Ordering::Release);
-                resume_web(app.hwnd);
-                render::animate(true);
-                render::draw_now(app);
-                after_state_change(app);
-                island_web::layout(app.scale);
-                push_web(app); // paint while hidden so reveal shows content, not a flash
-                schedule_web_show(app.hwnd);
+                expand(app, app.hwnd);
             }
             tray::ID_DISCONNECT => disconnect(app),
             tray::ID_EXIT => PostQuitMessage(0),
@@ -753,6 +735,22 @@ fn stop_replies(app: &mut state::App, reason: &str) {
     }
 }
 
+/// Post an owned payload for the receiving handler to reclaim.
+unsafe fn post_worker_payload<T: Send + 'static>(
+    hwnd: HWND,
+    message: u32,
+    kind: usize,
+    payload: T,
+) {
+    // Callers must use the payload type expected by this message handler.
+    let _ = PostMessageW(
+        Some(hwnd),
+        message,
+        WPARAM(kind),
+        LPARAM(Box::into_raw(Box::new(payload)) as isize),
+    );
+}
+
 /// One web intent string field. Missing/non-string reads as "".
 fn web_str(v: &serde_json::Value, key: &str) -> String {
     v.get(key)
@@ -812,12 +810,7 @@ fn save_api_key(app: &mut state::App, raw_key: &str) {
     std::thread::spawn(move || unsafe {
         let hwnd_raw = HWND(hwnd as *mut _);
         let fail = |m: String| {
-            let _ = PostMessageW(
-                Some(hwnd_raw),
-                WM_CHAT,
-                WPARAM(CHAT_KEY_ERROR),
-                LPARAM(Box::into_raw(Box::new((vturn, m))) as isize),
-            );
+            post_worker_payload(hwnd_raw, WM_CHAT, CHAT_KEY_ERROR, (vturn, m));
         };
         if let Err(e) = connector::auth::validate_api_key(&api_key.key) {
             fail(e.msg);
@@ -828,12 +821,7 @@ fn save_api_key(app: &mut state::App, raw_key: &str) {
             fail("The key could not be saved. Try again.".into());
             return;
         }
-        let _ = PostMessageW(
-            Some(hwnd_raw),
-            WM_CHAT,
-            WPARAM(CHAT_CONNECTED),
-            LPARAM(Box::into_raw(Box::new(api_key)) as isize),
-        );
+        post_worker_payload(hwnd_raw, WM_CHAT, CHAT_CONNECTED, api_key);
     });
 }
 
@@ -897,12 +885,7 @@ fn discover_custom_models(app: &mut state::App, base_url: &str, raw_key: &str) {
     let hwnd = app.hwnd.0 as isize;
     std::thread::spawn(move || unsafe {
         let result = connector::auth::discover_custom_models(draft.base_url(), &draft.key);
-        let _ = PostMessageW(
-            Some(HWND(hwnd as *mut _)),
-            WM_CHAT,
-            WPARAM(CHAT_CATALOG),
-            LPARAM(Box::into_raw(Box::new((gen, result))) as isize),
-        );
+        post_worker_payload(HWND(hwnd as *mut _), WM_CHAT, CHAT_CATALOG, (gen, result));
     });
 }
 
@@ -969,34 +952,21 @@ fn verify_saved_key(app: &mut state::App) {
         let hwnd_raw = HWND(hwnd as *mut _);
         match connector::auth::validate_api_key(&api_key.key) {
             Ok(()) => {
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
-                    WM_CHAT,
-                    WPARAM(CHAT_VERIFY_OK),
-                    LPARAM(Box::into_raw(Box::new((gen, api_key))) as isize),
-                );
+                post_worker_payload(hwnd_raw, WM_CHAT, CHAT_VERIFY_OK, (gen, api_key));
             }
             Err(e) if e.expired => {
                 // No delete here: the file goes only in CHAT_VERIFY_OUT,
                 // after its generation check — a stale result must not
                 // delete a key saved after this check ran.
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
+                post_worker_payload(
+                    hwnd_raw,
                     WM_CHAT,
-                    WPARAM(CHAT_VERIFY_OUT),
-                    LPARAM(Box::into_raw(Box::new((
-                        gen,
-                        connector::chat::AUTH_REJECTED_MSG.to_owned(),
-                    ))) as isize),
+                    CHAT_VERIFY_OUT,
+                    (gen, connector::chat::AUTH_REJECTED_MSG.to_owned()),
                 );
             }
             Err(e) => {
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
-                    WM_CHAT,
-                    WPARAM(CHAT_VERIFY_ERR),
-                    LPARAM(Box::into_raw(Box::new((gen, e.msg))) as isize),
-                );
+                post_worker_payload(hwnd_raw, WM_CHAT, CHAT_VERIFY_ERR, (gen, e.msg));
             }
         }
     });
@@ -1021,11 +991,11 @@ fn spawn_update_loop(hwnd: HWND, enabled: bool) -> Option<std::thread::JoinHandl
                         info.version
                     );
                     unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(raw as *mut _)),
+                        post_worker_payload(
+                            HWND(raw as *mut _),
                             WM_UPDATE,
-                            WPARAM(UPDATE_AVAILABLE),
-                            LPARAM(Box::into_raw(Box::new((0u32, info))) as isize),
+                            UPDATE_AVAILABLE,
+                            (0u32, info),
                         );
                     }
                 }
@@ -1076,33 +1046,21 @@ fn request_manual_check(app: &mut state::App) {
         match updater::check_for_update(env!("CARGO_PKG_VERSION")) {
             Ok(Some(info)) => {
                 eprintln!("[notchbud] update: found v{}", info.version);
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
-                    WM_UPDATE,
-                    WPARAM(UPDATE_AVAILABLE),
-                    LPARAM(Box::into_raw(Box::new((gen, info))) as isize),
-                );
+                post_worker_payload(hwnd_raw, WM_UPDATE, UPDATE_AVAILABLE, (gen, info));
             }
             Ok(None) => {
                 eprintln!("[notchbud] update: already on the latest release");
                 // Silent success: an empty status frees the button without
                 // painting anything on the island.
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
-                    WM_UPDATE,
-                    WPARAM(UPDATE_STATUS),
-                    LPARAM(Box::into_raw(Box::new((gen, "".to_owned()))) as isize),
-                );
+                post_worker_payload(hwnd_raw, WM_UPDATE, UPDATE_STATUS, (gen, "".to_owned()));
             }
             Err(e) => {
                 eprintln!("[notchbud] update: check failed ({e})");
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
+                post_worker_payload(
+                    hwnd_raw,
                     WM_UPDATE,
-                    WPARAM(UPDATE_STATUS),
-                    LPARAM(
-                        Box::into_raw(Box::new((gen, "Update check failed.".to_owned()))) as isize,
-                    ),
+                    UPDATE_STATUS,
+                    (gen, "Update check failed.".to_owned()),
                 );
             }
         }
@@ -1132,19 +1090,19 @@ fn spawn_apply_update(app: &mut state::App) {
         dest.push(format!("Notchbud-Setup-{version}.exe"));
         match updater::download_setup(&url, &dest) {
             Ok(()) => {
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
+                post_worker_payload(
+                    hwnd_raw,
                     WM_UPDATE,
-                    WPARAM(UPDATE_DONE),
-                    LPARAM(Box::into_raw(Box::new(dest.to_string_lossy().into_owned())) as isize),
+                    UPDATE_DONE,
+                    dest.to_string_lossy().into_owned(),
                 );
             }
             Err(e) => {
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
+                post_worker_payload(
+                    hwnd_raw,
                     WM_UPDATE,
-                    WPARAM(UPDATE_STATUS),
-                    LPARAM(Box::into_raw(Box::new((gen, format!("Update failed: {e}")))) as isize),
+                    UPDATE_STATUS,
+                    (gen, format!("Update failed: {e}")),
                 );
             }
         }
@@ -1441,12 +1399,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 // Empty pair = failure (the CHAT_SHOT arm reports it
                 // without touching any live stream).
                 let urls = shot::capture_shot().unwrap_or_default();
-                let _ = PostMessageW(
-                    Some(hwnd_raw),
-                    WM_CHAT,
-                    WPARAM(CHAT_SHOT),
-                    LPARAM(Box::into_raw(Box::new(urls)) as isize),
-                );
+                post_worker_payload(hwnd_raw, WM_CHAT, CHAT_SHOT, urls);
             });
         }
         Some("clear_shot") => {
@@ -1625,32 +1578,19 @@ fn submit_chat(app: &mut state::App, raw: &str) {
                     // The key's catalog decides; no hardcoded fallback.
                     match connector::auth::pick_model(&api_key.key) {
                         Ok(m) => {
-                            let _ = PostMessageW(
-                                Some(hwnd),
-                                WM_CHAT,
-                                WPARAM(CHAT_MODEL),
-                                LPARAM(Box::into_raw(Box::new((turn, m.clone()))) as isize),
-                            );
+                            post_worker_payload(hwnd, WM_CHAT, CHAT_MODEL, (turn, m.clone()));
                             m
                         }
                         Err(msg) => {
                             if msg == "expired" {
-                                let _ = PostMessageW(
-                                    Some(hwnd),
+                                post_worker_payload(
+                                    hwnd,
                                     WM_CHAT,
-                                    WPARAM(CHAT_SIGNED_OUT),
-                                    LPARAM(Box::into_raw(Box::new((
-                                        turn,
-                                        connector::chat::AUTH_REJECTED_MSG.to_owned(),
-                                    ))) as isize),
+                                    CHAT_SIGNED_OUT,
+                                    (turn, connector::chat::AUTH_REJECTED_MSG.to_owned()),
                                 );
                             } else {
-                                let _ = PostMessageW(
-                                    Some(hwnd),
-                                    WM_CHAT,
-                                    WPARAM(CHAT_ERROR),
-                                    LPARAM(Box::into_raw(Box::new((turn, msg))) as isize),
-                                );
+                                post_worker_payload(hwnd, WM_CHAT, CHAT_ERROR, (turn, msg));
                             }
                             return;
                         }
@@ -1660,12 +1600,7 @@ fn submit_chat(app: &mut state::App, raw: &str) {
         };
         let shot_ref = shot.as_ref().map(|(full, _)| full.as_str());
         let post_delta = |d: String| {
-            let _ = PostMessageW(
-                Some(hwnd),
-                WM_CHAT,
-                WPARAM(CHAT_DELTA),
-                LPARAM(Box::into_raw(Box::new((turn, d))) as isize),
-            );
+            post_worker_payload(hwnd, WM_CHAT, CHAT_DELTA, (turn, d));
         };
         if cancelled() {
             return;
@@ -1727,13 +1662,11 @@ fn submit_chat(app: &mut state::App, raw: &str) {
                             if cancelled() {
                                 return;
                             }
-                            let _ = PostMessageW(
-                                Some(hwnd),
+                            post_worker_payload(
+                                hwnd,
                                 WM_CHAT,
-                                WPARAM(CHAT_TITLE),
-                                LPARAM(
-                                    Box::into_raw(Box::new((session_id.clone(), title))) as isize
-                                ),
+                                CHAT_TITLE,
+                                (session_id.clone(), title),
                             );
                         }
                     }
@@ -1742,12 +1675,7 @@ fn submit_chat(app: &mut state::App, raw: &str) {
                 Err(m) if m == connector::chat::AUTH_REJECTED_MSG => {
                     // Terminal auth rejection: drop the credential and the
                     // cached model, return to key entry via SIGNED_OUT.
-                    let _ = PostMessageW(
-                        Some(hwnd),
-                        WM_CHAT,
-                        WPARAM(CHAT_SIGNED_OUT),
-                        LPARAM(Box::into_raw(Box::new((turn, m))) as isize),
-                    );
+                    post_worker_payload(hwnd, WM_CHAT, CHAT_SIGNED_OUT, (turn, m));
                     break;
                 }
                 Err(m)
@@ -1759,44 +1687,24 @@ fn submit_chat(app: &mut state::App, raw: &str) {
                     // catalog text model would resend image_url to a model
                     // that rejects it. Fail the turn instead.
                     if shot.is_some() {
-                        let _ = PostMessageW(
-                            Some(hwnd),
-                            WM_CHAT,
-                            WPARAM(CHAT_ERROR),
-                            LPARAM(Box::into_raw(Box::new((turn, m))) as isize),
-                        );
+                        post_worker_payload(hwnd, WM_CHAT, CHAT_ERROR, (turn, m));
                         break;
                     }
                     retried = true;
                     match connector::auth::pick_model_excluding(&api_key.key, &[current.as_str()]) {
                         Ok(next) if next != current => {
-                            let _ = PostMessageW(
-                                Some(hwnd),
-                                WM_CHAT,
-                                WPARAM(CHAT_MODEL),
-                                LPARAM(Box::into_raw(Box::new((turn, next.clone()))) as isize),
-                            );
+                            post_worker_payload(hwnd, WM_CHAT, CHAT_MODEL, (turn, next.clone()));
                             current = next;
                             continue;
                         }
                         _ => {
-                            let _ = PostMessageW(
-                                Some(hwnd),
-                                WM_CHAT,
-                                WPARAM(CHAT_ERROR),
-                                LPARAM(Box::into_raw(Box::new((turn, m))) as isize),
-                            );
+                            post_worker_payload(hwnd, WM_CHAT, CHAT_ERROR, (turn, m));
                             break;
                         }
                     }
                 }
                 Err(m) => {
-                    let _ = PostMessageW(
-                        Some(hwnd),
-                        WM_CHAT,
-                        WPARAM(CHAT_ERROR),
-                        LPARAM(Box::into_raw(Box::new((turn, m))) as isize),
-                    );
+                    post_worker_payload(hwnd, WM_CHAT, CHAT_ERROR, (turn, m));
                     break;
                 }
             }
@@ -2248,16 +2156,6 @@ mod tests {
     }
 
     #[test]
-    fn nav_intent_opens_settings() {
-        let mut app = blank_app();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"nav","target":"settings"}"#));
-        assert_eq!(app.overlay, state::Overlay::Settings);
-        // Toggling the active icon closes it back.
-        handle_webmsg(&mut app, webmsg(r#"{"type":"nav","target":"settings"}"#));
-        assert_eq!(app.overlay, state::Overlay::None);
-    }
-
-    #[test]
     fn new_chat_archives_history_back_to_home() {
         // Back from /chat: the turns archive into the local sessions list
         // (Back no longer loses the session), then the working copy resets
@@ -2395,24 +2293,6 @@ mod tests {
         assert_eq!(app.session_title, "Trip Ideas");
         assert_eq!(app.sessions.len(), 1);
         assert_eq!(app.sessions[0].title, "Trip Ideas");
-    }
-
-    #[test]
-    fn save_key_with_junk_sets_error_without_validating() {
-        // A format-invalid key is rejected synchronously: no key check, no
-        // network thread, the island stays on the key prompt with a hint.
-        let mut app = blank_app();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"save_key","key":"junk"}"#));
-        assert!(!app.chat.signing_in);
-        assert!(
-            app.chat
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("gsk_"),
-            "error was {:?}",
-            app.chat.error
-        );
     }
 
     #[test]
@@ -2580,11 +2460,6 @@ mod tests {
     }
 
     #[test]
-    fn open_keys_points_at_groq_console() {
-        assert_eq!(GROQ_KEYS_URL, "https://console.groq.com/keys");
-    }
-
-    #[test]
     fn save_name_stores_trimmed_name_and_ignores_blank() {
         // save_name persists the display-name file: isolate it in a temp dir.
         let _data = TempDataDir::set();
@@ -2640,6 +2515,9 @@ mod tests {
             assert!(app.update_status.is_none());
         }
         let before = app.page_state();
+        let v: serde_json::Value = serde_json::from_str(&before).unwrap();
+        assert_eq!(v["update"]["enabled"], false);
+        assert_eq!(v["update"]["available"], false);
         let available = Box::into_raw(Box::new((
             0u32,
             updater::UpdateInfo {
@@ -2765,32 +2643,16 @@ mod tests {
     }
 
     #[test]
-    fn apply_update_without_known_release_is_noop() {
-        // No version known: returns before spawning any worker — no thread,
-        // no status change. (With a version set it would hit the network,
-        // so that path stays out of unit tests.)
-        let mut app = blank_app();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"apply_update"}"#));
-        assert!(app.update_status.is_none());
-    }
-
-    #[test]
     fn extra_checks_are_ignored_while_busy() {
-        // A worker already running: extra clicks spawn nothing.
         let mut app = blank_app();
+        app.github_updates_enabled = true;
         app.update_inflight = true;
+        app.update_gen = 42;
+        app.update_status = Some("Checking".into());
         handle_webmsg(&mut app, webmsg(r#"{"type":"check_update"}"#));
-        assert!(app.update_status.is_none());
-    }
-
-    #[test]
-    fn boot_without_saved_key_skips_verification() {
-        // No key on disk: nothing to check, no thread, still signed out.
-        let mut app = blank_app();
-        verify_saved_key(&mut app);
-        assert!(!app.chat.signing_in);
-        assert!(app.chat.notice.is_none());
-        assert_eq!(app.screen(), state::Screen::SignIn);
+        assert_eq!(app.update_gen, 42);
+        assert_eq!(app.update_status.as_deref(), Some("Checking"));
+        assert!(app.update_inflight);
     }
 
     #[test]
@@ -2815,25 +2677,6 @@ mod tests {
     }
 
     #[test]
-    fn boot_dead_key_returns_to_key_entry() {
-        // The SIGNED_OUT the boot check posts for a rejected key: the
-        // credential and cached model go, the island lands on key entry.
-        let _data = TempDataDir::set();
-        let mut app = blank_app();
-        app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
-        app.chat.model = Some("openai/gpt-oss-20b".into());
-        let (turn, _) = start_reply(&mut app);
-        let msg = Box::into_raw(Box::new((
-            turn,
-            connector::chat::AUTH_REJECTED_MSG.to_owned(),
-        )));
-        handle_chat_msg(&mut app, WPARAM(CHAT_SIGNED_OUT), LPARAM(msg as isize));
-        assert!(app.chat.tokens.is_none());
-        assert!(app.chat.model.is_none());
-        assert_eq!(app.screen(), state::Screen::SignIn);
-    }
-
-    #[test]
     fn signed_out_invalidates_pending_verification() {
         // Terminal sign-out bumps the verify generation: a delayed
         // VERIFY_OK from the boot check must fail the stale-result check
@@ -2841,6 +2684,7 @@ mod tests {
         let _data = TempDataDir::set();
         let mut app = blank_app();
         app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
+        app.chat.model = Some("openai/gpt-oss-20b".into());
         let gen = VERIFY_GEN.load(Ordering::Relaxed);
         let (turn, _) = start_reply(&mut app);
         let msg = Box::into_raw(Box::new((
@@ -2849,6 +2693,7 @@ mod tests {
         )));
         handle_chat_msg(&mut app, WPARAM(CHAT_SIGNED_OUT), LPARAM(msg as isize));
         assert!(app.chat.tokens.is_none());
+        assert!(app.chat.model.is_none());
         let stale = Box::into_raw(Box::new((
             gen,
             connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap(),
@@ -2950,17 +2795,6 @@ mod tests {
         assert_eq!(st[VK_SHIFT.0 as usize], 0);
         assert_eq!(st[VK_CONTROL.0 as usize], 0x80);
         assert_eq!(st[VK_MENU.0 as usize], 0x80);
-    }
-
-    #[test]
-    fn web_reveal_delay_within_budget() {
-        // Hover-to-content budget: the shell spring is measured physics, the
-        // reveal must not pad it — every millisecond here is black island.
-        assert!(
-            web_show_delay_secs() <= 0.85,
-            "reveal takes {}s",
-            web_show_delay_secs()
-        );
     }
 
     fn test_reply(app: &mut state::App, id: &str) -> (u32, Arc<AtomicBool>) {

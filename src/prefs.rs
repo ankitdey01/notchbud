@@ -1,7 +1,6 @@
 // prefs.rs — packaged StartupTask / unpackaged HKCU Run key and display name.
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::WIN32_ERROR;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
@@ -12,14 +11,6 @@ use windows::Win32::System::Registry::{
 // --- "start with windows" (HKCU\...\Run value "Notchbud") ---
 const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("Notchbud");
-
-fn win32(err: WIN32_ERROR) -> windows::core::Result<()> {
-    if err.is_ok() {
-        Ok(())
-    } else {
-        Err(windows::core::Error::from(err))
-    }
-}
 
 // current exe, quoted — the exact text we store under the Run key
 pub fn current_run_cmd() -> String {
@@ -36,7 +27,7 @@ fn run_value() -> Option<String> {
     unsafe {
         let mut data = [0u16; 512];
         let mut size = (data.len() * 2) as u32;
-        win32(RegGetValueW(
+        RegGetValueW(
             HKEY_CURRENT_USER,
             RUN_SUBKEY,
             RUN_VALUE,
@@ -44,7 +35,8 @@ fn run_value() -> Option<String> {
             None,
             Some(data.as_mut_ptr() as *mut _),
             Some(&mut size),
-        ))
+        )
+        .ok()
         .ok()?;
         let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
         Some(String::from_utf16_lossy(&data[..end]))
@@ -179,18 +171,19 @@ pub fn set_start_with_windows(on: bool) -> windows::core::Result<()> {
     unsafe {
         let mut hk = HKEY::default();
         let res = (|| -> windows::core::Result<()> {
-            win32(RegOpenKeyExW(
+            RegOpenKeyExW(
                 HKEY_CURRENT_USER,
                 RUN_SUBKEY,
                 Some(0),
                 REG_SAM_FLAGS(KEY_SET_VALUE.0 | KEY_READ.0),
                 &mut hk,
-            ))?;
+            )
+            .ok()?;
             if on {
                 let cmd = current_run_cmd();
                 let mut wide: Vec<u16> = cmd.encode_utf16().collect();
                 wide.push(0);
-                win32(RegSetValueExW(
+                RegSetValueExW(
                     hk,
                     RUN_VALUE,
                     Some(0),
@@ -199,11 +192,11 @@ pub fn set_start_with_windows(on: bool) -> windows::core::Result<()> {
                         wide.as_ptr() as *const u8,
                         wide.len() * 2,
                     )),
-                ))?;
+                )
+                .ok()
             } else {
-                win32(RegDeleteValueW(hk, RUN_VALUE))?;
+                RegDeleteValueW(hk, RUN_VALUE).ok()
             }
-            Ok(())
         })();
         if !hk.is_invalid() {
             let _ = RegCloseKey(hk);

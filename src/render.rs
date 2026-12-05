@@ -122,7 +122,6 @@ pub struct Renderer {
     anim_live: bool,
     anim_expand: bool, // true = expansion run was the last one
     anim_start_ms: u64,
-    anim_settle: f32,    // seconds until the run anim settles
     anim_from: [f32; 2], // scale values where the run anim started
 
     br_black: ID2D1SolidColorBrush, // island shell — always opaque
@@ -472,7 +471,6 @@ impl Renderer {
                 anim_live: false,
                 anim_expand: false,
                 anim_start_ms: 0,
-                anim_settle: 0.0,
                 anim_from: scale_idle(),
                 br_black,
             })
@@ -622,7 +620,6 @@ impl Renderer {
         self.anim_live = true;
         self.anim_expand = expand;
         self.anim_start_ms = now;
-        self.anim_settle = settle;
         self.anim_from = from;
         Ok(())
     }

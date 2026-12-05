@@ -280,17 +280,9 @@ pub const SCREENSHOT_MODEL: &str = "qwen/qwen3.8-27b";
 /// (whisper, prompt-guard, safeguard, orpheus). Matched case-insensitively.
 fn is_chat_model(slug: &str) -> bool {
     let low = slug.to_ascii_lowercase();
-    ![
-        "whisper",
-        "guard",
-        "safeguard",
-        "orpheus",
-        "tts",
-        "transcri",
-        "embed",
-    ]
-    .iter()
-    .any(|b| low.contains(b))
+    !["whisper", "guard", "orpheus", "tts", "transcri", "embed"]
+        .iter()
+        .any(|b| low.contains(b))
 }
 
 /// Pure pick over catalog slugs in server order, skipping any slug in
@@ -307,7 +299,7 @@ pub fn pick_model_from_excluding<'a>(
         .filter(|s| !excluded.contains(s))
         .collect();
     for want in PREFERRED_CHAT_MODELS {
-        if slugs.iter().any(|s| *s == want) {
+        if slugs.contains(&want) {
             return Some(want.to_owned());
         }
     }
@@ -328,11 +320,9 @@ pub fn pick_model_from<'a>(slugs: impl IntoIterator<Item = &'a str>) -> Option<S
 /// hardcoded fallback: an empty (or chat-less) catalog means the key has
 /// no models to offer, which the caller reports as-is.
 pub fn pick_model_excluding(api_key: &str, excluded: &[&str]) -> Result<String, String> {
-    match list_models(api_key) {
-        Ok(list) => pick_model_from_excluding(list.iter().map(|m| m.slug.as_str()), excluded)
-            .ok_or_else(|| "No models are available for this Groq API key right now.".to_owned()),
-        Err(e) => Err(e),
-    }
+    let list = list_models(api_key)?;
+    pick_model_from_excluding(list.iter().map(|m| m.slug.as_str()), excluded)
+        .ok_or_else(|| "No models are available for this Groq API key right now.".to_owned())
 }
 
 /// The account's first usable chat model. No hardcoded fallback: an empty
@@ -345,16 +335,8 @@ pub fn pick_model(api_key: &str) -> Result<String, String> {
 /// Save after a successful `list_models`: the key is real before it persists.
 /// A catalog with nothing to chat with fails here, not on first submit.
 pub fn validate_api_key(api_key: &str) -> Result<(), AuthError> {
-    match list_models(api_key) {
-        Ok(list) => {
-            if pick_model_from(list.iter().map(|m| m.slug.as_str())).is_none() {
-                return Err(AuthError::new(
-                    "No models are available for this Groq API key right now.",
-                    false,
-                ));
-            }
-            Ok(())
-        }
+    match pick_model(api_key) {
+        Ok(_) => Ok(()),
         Err(e) if e == "expired" => Err(AuthError::new(super::chat::AUTH_REJECTED_MSG, true)),
         Err(e) => Err(AuthError::new(e, false)),
     }
@@ -459,18 +441,13 @@ mod tests {
     #[test]
     fn key_format_gates_typos() {
         assert!(is_valid_key_format("gsk_1234567890abcdef"));
-        assert!(ApiKey::new("  gsk_1234567890abcdef  ").is_some());
+        let padded = ApiKey::new("  gsk_1234567890abcdef  ").unwrap();
+        assert_eq!(padded.key, "gsk_1234567890abcdef");
         assert!(ApiKey::new("").is_none());
         assert!(ApiKey::new("sk-abc").is_none());
         assert!(ApiKey::new("gsk_short").is_none());
         assert!(ApiKey::new("gsk_has space 1234567890").is_none());
         assert!(ApiKey::new("https://console.groq.com/keys").is_none());
-    }
-
-    #[test]
-    fn api_key_trims_before_store_shape() {
-        let k = ApiKey::new("  gsk_1234567890abcdef  ").unwrap();
-        assert_eq!(k.key, "gsk_1234567890abcdef");
     }
 
     #[test]

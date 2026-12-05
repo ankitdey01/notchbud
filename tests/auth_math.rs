@@ -1,41 +1,10 @@
-// auth_math.rs — pure Groq key math: format gate, identity constants.
+// Key validation and model selection.
 // No network, no DPAPI, no %APPDATA% writes: safe on any dev machine.
 // (Deliberately NOT tested here: save/load/delete_api_key touch the real
 // login at %APPDATA%\notchbud\auth.bin, and list/validate hit the
 // network. Those stay manual.)
 
-use notchbud::connector::auth::{is_valid_key_format, pick_model_from, ApiKey, USER_AGENT};
-use notchbud::connector::chat::GROQ_CHAT_URL;
-
-#[test]
-fn key_format_gate() {
-    assert!(is_valid_key_format("gsk_1234567890abcdef"));
-    assert!(is_valid_key_format("  gsk_1234567890abcdef  "));
-    assert!(!is_valid_key_format(""));
-    assert!(!is_valid_key_format("sk-abc"));
-    assert!(!is_valid_key_format("gsk_short"));
-    assert!(!is_valid_key_format("gsk_has space 1234567890"));
-    assert!(!is_valid_key_format("https://console.groq.com/keys"));
-}
-
-#[test]
-fn api_key_trims() {
-    let k = ApiKey::new("  gsk_1234567890abcdef  ").unwrap();
-    assert_eq!(k.key, "gsk_1234567890abcdef");
-    assert!(ApiKey::new("not-a-key").is_none());
-}
-
-#[test]
-fn identity_consts() {
-    assert_eq!(
-        GROQ_CHAT_URL,
-        "https://api.groq.com/openai/v1/chat/completions"
-    );
-    assert!(
-        USER_AGENT.starts_with("notchbud/"),
-        "server-side originator tag rides on this"
-    );
-}
+use notchbud::connector::auth::{pick_model_from, ApiKey};
 
 /// RED for the wrong-model bug: `pick_model` took the first catalog entry,
 /// but Groq's server order is arbitrary — the first id can be whisper

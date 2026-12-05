@@ -354,31 +354,34 @@
     return OVERLAY_PAGES.has(page);
   }
 
+  function resetSessionList(empty, list, hasItems) {
+    empty.hidden = hasItems;
+    list.hidden = !hasItems;
+    list.innerHTML = "";
+  }
+
+  function sessionOpenButton(titleText, previewText) {
+    const open = document.createElement("button");
+    open.className = "chat-open";
+    open.type = "button";
+    const title = document.createElement("span");
+    title.className = "chat-title";
+    title.textContent = titleText;
+    const preview = document.createElement("span");
+    preview.className = "chat-preview";
+    preview.textContent = previewText;
+    open.append(title, preview);
+    return open;
+  }
+
   function renderNotifications(s) {
     const items = Array.isArray(s.notifications) ? s.notifications : [];
     if (!notifEmpty || !notifList) return;
-    if (items.length === 0) {
-      notifEmpty.hidden = false;
-      notifList.hidden = true;
-      notifList.innerHTML = "";
-      return;
-    }
-    notifEmpty.hidden = true;
-    notifList.hidden = false;
-    notifList.innerHTML = "";
+    resetSessionList(notifEmpty, notifList, items.length > 0);
     for (const n of items.slice(0, 50)) {
       const row = document.createElement("div");
       row.className = "notif-item chat-row";
-      const open = document.createElement("button");
-      open.className = "chat-open";
-      open.type = "button";
-      const title = document.createElement("span");
-      title.className = "chat-title";
-      title.textContent = n.title || "Response ready";
-      const preview = document.createElement("span");
-      preview.className = "chat-preview";
-      preview.textContent = n.text || "New chat";
-      open.append(title, preview);
+      const open = sessionOpenButton(n.title || "Response ready", n.text || "New chat");
       open.addEventListener("click", () => post({ type: "open_session", id: n.id }));
       row.appendChild(open);
       notifList.appendChild(row);
@@ -575,29 +578,11 @@
   function renderChats(s) {
     const items = Array.isArray(s.sessions) ? s.sessions : [];
     if (!chatsEmpty || !chatsList) return;
-    if (items.length === 0) {
-      chatsEmpty.hidden = false;
-      chatsList.hidden = true;
-      chatsList.innerHTML = "";
-      return;
-    }
-    chatsEmpty.hidden = true;
-    chatsList.hidden = false;
-    chatsList.innerHTML = "";
+    resetSessionList(chatsEmpty, chatsList, items.length > 0);
     for (const n of items.slice(0, 50)) {
       const row = document.createElement("div");
       row.className = "notif-item chat-row";
-      const open = document.createElement("button");
-      open.className = "chat-open";
-      open.type = "button";
-      const title = document.createElement("span");
-      title.className = "chat-title";
-      title.textContent = (n && n.title) || "New chat";
-      const prev = document.createElement("span");
-      prev.className = "chat-preview";
-      prev.textContent = (n && n.preview) || "";
-      open.appendChild(title);
-      open.appendChild(prev);
+      const open = sessionOpenButton((n && n.title) || "New chat", (n && n.preview) || "");
       const id = n && n.id;
       open.addEventListener("click", () => post({ type: "open_session", id }));
       const del = document.createElement("button");

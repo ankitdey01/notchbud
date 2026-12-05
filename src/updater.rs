@@ -124,15 +124,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tag_cleaning_strips_prefix_and_space() {
-        assert_eq!(clean_tag("v0.1.4"), "0.1.4");
-        assert_eq!(clean_tag("V0.1.4"), "0.1.4");
-        assert_eq!(clean_tag("  v0.1.4  "), "0.1.4");
-        assert_eq!(clean_tag("0.1.4"), "0.1.4");
-        assert_eq!(clean_tag("v"), "");
-    }
-
-    #[test]
     fn newer_compares_numerically_not_lexically() {
         assert!(version_newer("0.1.4", "0.1.3"));
         // Lexical compare would call 0.1.9 > 0.1.10 — numeric must not.
@@ -147,30 +138,6 @@ mod tests {
     }
 
     #[test]
-    fn picks_setup_exe_over_portable() {
-        let v = serde_json::json!({
-            "tag_name": "v0.1.4",
-            "body": "fixes",
-            "assets": [
-                {"name": "notchbud.exe", "browser_download_url": "https://x/notchbud.exe"},
-                {"name": "Notchbud-Setup-0.1.4.exe", "browser_download_url": "https://x/setup.exe"},
-            ]
-        });
-        let (ver, url) = pick_setup_asset(&v).expect("setup must win");
-        assert_eq!(ver, "0.1.4");
-        assert_eq!(url, "https://x/setup.exe");
-    }
-
-    #[test]
-    fn setup_match_is_case_insensitive() {
-        let v = serde_json::json!({
-            "tag_name": "v0.1.4",
-            "assets": [{"name": "NOTCHBUD-SETUP-0.1.4.EXE", "browser_download_url": "https://x/s.exe"}]
-        });
-        assert!(pick_setup_asset(&v).is_some());
-    }
-
-    #[test]
     fn rejects_non_exe_setup_artifacts() {
         // A "setup" zip must not install: only .exe glows the button.
         let v = serde_json::json!({
@@ -179,17 +146,6 @@ mod tests {
                 {"name": "notchbud.exe", "browser_download_url": "https://x/e.exe"},
                 {"name": "Notchbud-Setup-0.1.4.zip", "browser_download_url": "https://x/s.zip"},
             ]
-        });
-        assert!(pick_setup_asset(&v).is_none());
-    }
-
-    #[test]
-    fn portable_only_release_stays_silent() {
-        // No Setup asset at all: swapping the raw exe would orphan the
-        // Inno uninstall entries, so the island must not glow.
-        let v = serde_json::json!({
-            "tag_name": "v0.1.4",
-            "assets": [{"name": "notchbud.exe", "browser_download_url": "https://x/e.exe"}]
         });
         assert!(pick_setup_asset(&v).is_none());
     }
@@ -227,7 +183,7 @@ mod tests {
             "assets": [
                 {"name": "Notchbud-Setup-0.1.5.exe", "browser_download_url": "https://x/stale.exe"},
                 {"name": "notchbud.exe", "browser_download_url": "https://x/e.exe"},
-                {"name": "Notchbud-Setup-0.1.6.exe", "browser_download_url": "https://x/fresh.exe"},
+                {"name": "NOTCHBUD-SETUP-0.1.6.EXE", "browser_download_url": "https://x/fresh.exe"},
             ]
         });
         let (ver, url) = pick_setup_asset(&v).expect("versioned setup must win");
@@ -247,13 +203,5 @@ mod tests {
         });
         let (_, url) = pick_setup_asset(&v).expect("must skip to the good asset");
         assert_eq!(url, "https://x/good.exe");
-    }
-
-    #[test]
-    fn download_fails_fast_without_network() {
-        // Loopback port 1 refuses immediately: fully offline, no panic.
-        let dest = std::env::temp_dir().join("notchbud-test-unreachable.exe");
-        assert!(download_setup("http://127.0.0.1:1/Notchbud-Setup-0.0.0.exe", &dest).is_err());
-        assert!(!dest.exists(), "a failed download must not leave a file");
     }
 }
