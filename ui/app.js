@@ -58,6 +58,17 @@
   const chatStatus = el("chat-status");
   const history = el("history");
   const chatBack = el("chat-back");
+  const chatNav = chatBack.parentElement;
+  const contextLabel = document.createElement("span");
+  contextLabel.className = "chat-context";
+  const chatAction = document.createElement("button");
+  chatAction.type = "button";
+  chatAction.className = "chat-action btn btn-ghost btn-sm btn-pill";
+  chatAction.hidden = true;
+  chatAction.addEventListener("click", runChatAction);
+  chatNav.append(contextLabel, chatAction);
+  history.after(chatStatus);
+  chatStatus.setAttribute("aria-live", "polite");
   const chatInput = el("chat-input");
   const homeSend = el("home-send");
   const chatSend = el("chat-send");
@@ -533,9 +544,23 @@
   }
 
   function renderChat(s) {
-    setStatus(chatStatus, s.status);
+    if (chatStatus.textContent !== (s.status || "")) setStatus(chatStatus, s.status);
+    const turns = s.history || [];
+    chatAction.hidden = !(s.streaming || s.retryable);
+    chatAction.textContent = s.streaming ? "Stop" : "Retry";
+    const usage = s.contextUsage;
+    const contextText = usage
+      ? `≈${usage.used.toLocaleString()} / ${usage.estimated ? "≈" : ""}${usage.window.toLocaleString()} tokens`
+      : "";
+    const contextState = s.contextCompacted ? "Compacted" : "Context";
+    contextLabel.textContent = usage
+      ? `${contextState} · ${contextText}`
+      : s.contextCompacted ? "Context compacted" : "";
+    contextLabel.title = usage
+      ? `Estimated prompt size${usage.estimated ? " and estimated model window" : " and model window"}`
+      : "";
     history.innerHTML = "";
-    for (const t of (s.history || [])) {
+    for (const t of turns) {
       // A sent screenshot sits right above its bubble.
       const img = (t.image && String(t.image).trim()) || "";
       if (img) {
@@ -554,10 +579,15 @@
       const txt = s.stream && s.stream.length ? s.stream : "";
       const d = document.createElement("div");
       if (!txt && s.streaming) {
-        // No reply yet: shimmer text, no bubble. The bubble appears with
-        // the first arriving text below.
-        d.className = "turn-thinking";
-        d.textContent = "Thinking";
+        if (s.contextCompacting || !usage) {
+          d.className = "turn-context";
+          d.setAttribute("role", "progressbar");
+          d.textContent = s.contextCompacting ? "Compacting chat history…" : "Preparing context…";
+          d.setAttribute("aria-label", d.textContent);
+        } else {
+          d.className = "turn-thinking";
+          d.textContent = "Thinking";
+        }
       } else {
         d.className = "turn-stream";
         d.textContent = txt;
@@ -861,7 +891,10 @@
     if (input && lastScreen !== "signin") {
       if (isStreaming || awaitingAck) return;
       const t = input.value;
-      if (!t.trim()) { refreshSend(); return; }
+      if (!t.trim()) {
+        if (lastScreen === "chat" && !chatAction.hidden) runChatAction();
+        return;
+      }
       awaitingAck = true;
       input.value = "";
       refreshSend();
@@ -869,6 +902,13 @@
     } else if (lastScreen === "signin") {
       submitKey();
     }
+  }
+
+  function runChatAction() {
+    if (chatAction.hidden || awaitingAck) return;
+    awaitingAck = true;
+    post({ type: isStreaming ? "stop_chat" : "retry_chat" });
+    chatInput.focus();
   }
 
   // Both prompts wire through the one PROMPTS table above — a shared

@@ -505,9 +505,56 @@ body {
     position: absolute;
     top: 0;
     left: 0;
+    right: 0;
     z-index: 2;
     display: flex;
-    justify-content: flex-start;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+}
+
+.chatnav button {
+    pointer-events: auto;
+}
+
+.chat-context {
+    margin-left: auto;
+    padding-inline: 6px;
+    background: #141416;
+    color: #bcbcc4;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chat-context:empty {
+    background: transparent;
+    padding: 0;
+}
+
+.chat-action,
+.chat-action.btn-ghost:hover {
+    flex-shrink: 0;
+    background: #1c1c1e;
+}
+
+#chat-status {
+    margin: 0;
+    padding: 0 12px;
+    max-height: 2.8em;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.turn-context {
+    align-self: flex-start;
+    color: #bcbcc4;
+    font-size: 13.5px;
+    line-height: 1.4;
 }
 
 .back-button {
@@ -521,7 +568,7 @@ body {
 }
 
 #screen-chat .history {
-    padding-top: 30px;
+    margin-top: 30px;
 }
 
 #screen-chat> :last-child {
