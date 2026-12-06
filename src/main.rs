@@ -743,12 +743,11 @@ unsafe fn post_worker_payload<T: Send + 'static>(
     payload: T,
 ) {
     // Callers must use the payload type expected by this message handler.
-    let _ = PostMessageW(
-        Some(hwnd),
-        message,
-        WPARAM(kind),
-        LPARAM(Box::into_raw(Box::new(payload)) as isize),
-    );
+    let payload = Box::into_raw(Box::new(payload));
+    if PostMessageW(Some(hwnd), message, WPARAM(kind), LPARAM(payload as isize)).is_err() {
+        // A failed post transfers no ownership to the receiving handler.
+        drop(Box::from_raw(payload));
+    }
 }
 
 /// One web intent string field. Missing/non-string reads as "".
@@ -2095,6 +2094,27 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_worker_post_reclaims_payload() {
+        struct Payload(Arc<AtomicBool>);
+        impl Drop for Payload {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        unsafe {
+            // An invalid, non-null HWND forces posting to fail without a desktop.
+            post_worker_payload(
+                HWND(1usize as *mut _),
+                WM_CHAT,
+                CHAT_DELTA,
+                Payload(dropped.clone()),
+            );
+        }
+        assert!(dropped.load(Ordering::Relaxed));
+    }
 
     fn webmsg(json: &str) -> LPARAM {
         LPARAM(Box::into_raw(Box::new(json.to_owned())) as isize)
