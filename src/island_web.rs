@@ -626,6 +626,17 @@ pub fn push_state(json_state: &str) {
     }
 }
 
+/// Delta-only update: never replaces PENDING, which must keep a full page
+/// state for the next resume/expand.
+pub fn push_stream_state(json_state: &str) {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    exec(&format!(
+        "window.notchbud&&window.notchbud.updateStream({json_state})"
+    ));
+}
+
 /// Forward a typed key from the low-level hook (the window never
 /// activates, so the page can't receive it directly).
 pub fn forward_key(code: usize) {

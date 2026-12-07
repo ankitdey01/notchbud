@@ -18,6 +18,9 @@ pub const AUTH_REJECTED_MSG: &str = "Your Old Groq API key was rejected, enter a
 /// The selected model is blocked for this project/key: the caller may try
 /// the next catalog model once. Never clears the credential.
 pub const MODEL_UNAVAILABLE_MSG: &str = "This model is not available — trying another helps.";
+/// The reply stopped at the model's output allowance, so a plain retry would
+/// stop at the same place. The retry path raises the allowance instead.
+pub const OUTPUT_LIMIT_MSG: &str = "The reply reached the model's output limit. Try again.";
 
 /// Keep this system prefix fixed across turns and providers.
 const INSTRUCTIONS: &str = "You are notchbud, the tiny assistant inside a notch island on the desktop. Answer in one or two short plain-text sentences — no markdown, no lists. If the browser_search tool is available, use it when the answer needs current or external facts.";
@@ -62,6 +65,7 @@ fn title_messages(first_user_text: &str, assistant_reply: &str) -> Vec<Value> {
 pub fn fetch_title(
     connection: &ApiKey,
     model: &str,
+    session_id: &str,
     first_user_text: &str,
     assistant_reply: &str,
 ) -> Option<String> {
@@ -69,7 +73,15 @@ pub fn fetch_title(
     if messages.is_empty() {
         return None;
     }
-    let raw = fetch_completion(&completion_agent(), connection, model, messages, 512).ok()?;
+    let raw = fetch_completion(
+        &completion_agent(),
+        connection,
+        model,
+        session_id,
+        messages,
+        512,
+    )
+    .ok()?;
     // First line only, strip wrapping quotes, clamp to five words and 60 chars.
     let line = raw.lines().next().unwrap_or("").trim();
     let line = line
@@ -94,6 +106,7 @@ pub fn fetch_title(
 pub fn fetch_summary(
     connection: &ApiKey,
     model: &str,
+    session_id: &str,
     prior_summary: Option<&str>,
     messages: &[Msg],
     max_completion_tokens: usize,
@@ -106,6 +119,7 @@ pub fn fetch_summary(
         &chat_agent(),
         connection,
         model,
+        session_id,
         vec![
             json!({"role": "system", "content": summary_system_message(max_completion_tokens)}),
             json!({"role": "user", "content": json!({
@@ -121,14 +135,15 @@ fn fetch_completion(
     agent: &Agent,
     connection: &ApiKey,
     model: &str,
+    session_id: &str,
     messages: Vec<Value>,
     max_completion_tokens: usize,
 ) -> Result<String, String> {
     let mut body = json!({"model": model, "messages": messages, "stream": false});
-    body[completion_limit_field(connection)] = json!(max_completion_tokens);
+    body[completion_limit_field(connection, model)] = json!(max_completion_tokens);
     let response = send_chat_request(
         connection,
-        completion_request(agent, connection, "application/json"),
+        completion_request(agent, connection, "application/json", session_id),
         body,
     )?;
     let invalid_reply =
@@ -404,7 +419,12 @@ fn custom_user_error(raw: &str) -> String {
     user_error(raw, true)
 }
 
-fn completion_request(agent: &Agent, connection: &ApiKey, accept: &str) -> ureq::Request {
+fn completion_request(
+    agent: &Agent,
+    connection: &ApiKey,
+    accept: &str,
+    session_id: &str,
+) -> ureq::Request {
     let mut request = agent
         .post(&connection.chat_url())
         .set("accept", accept)
@@ -415,14 +435,49 @@ fn completion_request(agent: &Agent, connection: &ApiKey, accept: &str) -> ureq:
             &format!("Bearer {}", connection.key.trim()),
         );
     }
+    if let Some(session) = opencode_session_header(connection, session_id) {
+        request = request.set("x-opencode-session", &session);
+    }
     request
 }
 
-fn completion_limit_field(connection: &ApiKey) -> &'static str {
-    // Ollama and LM Studio document max_tokens for OpenAI-compatible chat.
+/// Opencode Go expects its session id on every completion, including the
+/// auxiliary title and compaction calls. Other endpoints never see it.
+fn opencode_session_header(connection: &ApiKey, session_id: &str) -> Option<String> {
+    (connection.is_opencode_go() && !session_id.trim().is_empty())
+        .then(|| format!("ses_{session_id}"))
+}
+
+/// o-series and GPT-5 deployments reject `max_tokens`; older compatible
+/// servers (Ollama, LM Studio) still document it.
+fn is_reasoning_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    ["o1", "o3", "o4", "gpt-5"].iter().any(|prefix| {
+        model == *prefix
+            || model.starts_with(&format!("{prefix}-"))
+            || model.starts_with(&format!("{prefix}/"))
+    })
+}
+
+/// Azure v1 hosts accept `max_completion_tokens` even when a reasoning
+/// deployment has an arbitrary name.
+fn is_azure_openai(connection: &ApiKey) -> bool {
+    url::Url::parse(connection.base_url()).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            let host = host.to_ascii_lowercase();
+            host.ends_with(".openai.azure.com") || host.ends_with(".cognitiveservices.azure.com")
+        })
+    })
+}
+
+fn completion_limit_field(connection: &ApiKey, model: &str) -> &'static str {
     let openai = url::Url::parse(connection.base_url())
         .is_ok_and(|url| url.host_str() == Some("api.openai.com"));
-    if connection.is_custom() && !openai {
+    if connection.is_custom()
+        && !openai
+        && !is_azure_openai(connection)
+        && !is_reasoning_model(model)
+    {
         "max_tokens"
     } else {
         "max_completion_tokens"
@@ -444,12 +499,9 @@ pub fn stream_chat(
 ) -> Result<(), String> {
     let custom = connection.is_custom();
     let agent = chat_agent();
-    let mut req = completion_request(&agent, connection, "text/event-stream");
-    if connection.is_opencode_go() && !session_id.trim().is_empty() {
-        req = req.set("x-opencode-session", &format!("ses_{session_id}"));
-    }
+    let req = completion_request(&agent, connection, "text/event-stream", session_id);
     let mut body = chat_body_for_provider(model, history, summary, image, !custom);
-    body[completion_limit_field(connection)] = json!(max_completion_tokens);
+    body[completion_limit_field(connection, model)] = json!(max_completion_tokens);
     let resp = send_chat_request(connection, req, body)?;
     let reader = std::io::BufReader::new(resp.into_reader());
     pump_sse_for(reader, on, custom, connection.key.trim())
@@ -564,7 +616,7 @@ fn pump_sse_for<R: BufRead>(
         }
         // Preserve a final content delta before reporting the incomplete reply.
         if v["choices"][0]["finish_reason"].as_str() == Some("length") {
-            return Err("The reply reached the model's output limit. Try again.".to_owned());
+            return Err(OUTPUT_LIMIT_MSG.to_owned());
         }
     }
     // Success only after the terminal marker: an interrupted stream is a
@@ -636,6 +688,7 @@ mod tests {
             fetch_title(
                 &connection,
                 "local",
+                "session",
                 "How do I set up a local model?",
                 "Use Ollama."
             )
@@ -652,6 +705,43 @@ mod tests {
     }
 
     #[test]
+    fn opencode_session_header_only_applies_to_its_endpoint() {
+        let go = ApiKey::custom("https://opencode.ai/inference/go/openai/v1", "", "model").unwrap();
+        assert_eq!(
+            opencode_session_header(&go, "abc").as_deref(),
+            Some("ses_abc")
+        );
+        assert!(opencode_session_header(&go, " ").is_none());
+        let other = ApiKey::custom("http://localhost:11434/v1", "", "model").unwrap();
+        assert!(opencode_session_header(&other, "abc").is_none());
+    }
+
+    #[test]
+    fn reasoning_models_use_max_completion_tokens() {
+        let local = ApiKey::custom("http://localhost:11434/v1", "", "llama3").unwrap();
+        assert_eq!(completion_limit_field(&local, "llama3"), "max_tokens");
+        assert_eq!(
+            completion_limit_field(&local, "o3-mini"),
+            "max_completion_tokens"
+        );
+        let openai = ApiKey::custom("https://api.openai.com/v1", "k", "gpt-4o").unwrap();
+        assert_eq!(
+            completion_limit_field(&openai, "gpt-4o"),
+            "max_completion_tokens"
+        );
+        let azure = ApiKey::custom(
+            "https://contoso.openai.azure.com/openai/v1",
+            "k",
+            "prod-deploy",
+        )
+        .unwrap();
+        assert_eq!(
+            completion_limit_field(&azure, "prod-deploy"),
+            "max_completion_tokens"
+        );
+    }
+
+    #[test]
     fn titles_keep_greeting_punctuation_and_bound_input() {
         let (connection, request) = mock_completion(
             "",
@@ -659,7 +749,7 @@ mod tests {
             json!({"choices": [{"message": {"content": "\"Greetings!\""}}]}),
         );
         assert_eq!(
-            fetch_title(&connection, "local", "Hello!", &"🦊".repeat(800)).as_deref(),
+            fetch_title(&connection, "local", "session", "Hello!", &"🦊".repeat(800)).as_deref(),
             Some("Greetings!")
         );
         let (_, body) = request.join().unwrap();
@@ -680,6 +770,7 @@ mod tests {
             fetch_summary(
                 &connection,
                 "local",
+                "session",
                 Some("Planning a trip"),
                 &[Msg {
                     role: Role::User,
@@ -711,7 +802,7 @@ mod tests {
             "400 Bad Request",
             json!({"error": {"message": "Rejected header: Bearer local-secret"}}),
         );
-        let error = fetch_summary(&connection, "local", None, &[], 1024).unwrap_err();
+        let error = fetch_summary(&connection, "local", "session", None, &[], 1024).unwrap_err();
         assert_eq!(error, "Rejected header: Bearer [redacted]");
         request.join().unwrap();
 
@@ -720,7 +811,7 @@ mod tests {
             "200 OK",
             json!({"choices": [{"finish_reason": "length", "message": {"content": "Incomplete"}}]}),
         );
-        assert!(fetch_summary(&connection, "local", None, &[], 1024).is_err());
+        assert!(fetch_summary(&connection, "local", "session", None, &[], 1024).is_err());
         request.join().unwrap();
     }
 

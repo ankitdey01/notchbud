@@ -517,26 +517,9 @@ body {
     pointer-events: auto;
 }
 
-.chat-context {
+.chat-retry,
+.chat-retry.btn-ghost:hover {
     margin-left: auto;
-    padding-inline: 6px;
-    background: #141416;
-    color: #bcbcc4;
-    border-radius: 6px;
-    font-size: 11px;
-    line-height: 1.4;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.chat-context:empty {
-    background: transparent;
-    padding: 0;
-}
-
-.chat-action,
-.chat-action.btn-ghost:hover {
     flex-shrink: 0;
     background: #1c1c1e;
 }
@@ -760,11 +743,13 @@ body {
     white-space: nowrap;
 }
 
-/* send buttons are .btn .btn-primary .btn-icon-sm .btn-circle (blue when
-   ready); empty or streaming rides disabled in flat gray. All four sends
-   are up arrows now, so no optical nudge — the arrow stays centered. */
 .send {
     flex: none;
+}
+
+.send:not(.is-stopping) .stop-icon,
+.send.is-stopping .send-arrow {
+    display: none;
 }
 
 .send:disabled {

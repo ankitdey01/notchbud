@@ -177,12 +177,13 @@ fn push_web(app: &mut state::App) {
     app.last_web_push_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
 }
 
-/// Streaming coalescing: at most one page render per ~48 ms while tokens
-/// arrive; the final DONE always pushes.
-fn push_web_throttled(app: &mut state::App) {
+/// Streaming coalescing: at most one delta-only update per ~48 ms while
+/// tokens arrive; the final DONE always pushes the full page.
+fn push_web_stream(app: &mut state::App) {
     let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
     if now.wrapping_sub(app.last_web_push_ms) >= 48 {
-        push_web(app);
+        island_web::push_stream_state(&app.chat.stream_state().to_string());
+        app.last_web_push_ms = now;
     }
 }
 
@@ -643,7 +644,15 @@ fn archive_current(app: &mut state::App) {
         .any(|s| s.id == app.session_id && s.unread);
     snap.error = app.chat.error.clone();
     snap.context_summary = app.chat.context_summary.clone();
-    snap.retryable = app.chat.retryable;
+    // A text prompt with no reply yet is an interrupted turn, not a finished
+    // one: save it retryable so reopening the chat after an exit can answer.
+    let unanswered = app
+        .chat
+        .history
+        .last()
+        .is_some_and(|(role, _, image)| *role == state::Role::User && image.is_none());
+    snap.retryable = app.chat.retryable || unanswered;
+    snap.output_limited = app.chat.output_limited;
     sessions::upsert(&mut app.sessions, snap);
     sessions::save_sessions(&app.sessions);
 }
@@ -661,6 +670,7 @@ fn begin_session(app: &mut state::App) {
     app.chat.history.clear();
     app.chat.error = None;
     app.chat.retryable = false;
+    app.chat.output_limited = false;
     app.chat.notice = None;
     app.chat.streaming = false;
     app.chat.context_summary = None;
@@ -719,6 +729,7 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
         return;
     };
     let visible = viewing_chat(app, &reply.session_id);
+    let output_limited = error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG);
     let last_user = reply
         .chat
         .history
@@ -746,6 +757,7 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
     saved.unread = !visible;
     saved.error = error.clone();
     saved.retryable = retryable;
+    saved.output_limited = output_limited;
     let summary = if error.is_none() {
         reply.chat.context_summary
     } else {
@@ -766,6 +778,7 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
         app.chat.context_usage = reply.chat.context_usage;
         app.chat.error = error;
         app.chat.retryable = retryable;
+        app.chat.output_limited = output_limited;
     }
     push_web(app);
 }
@@ -827,6 +840,7 @@ fn disconnect(app: &mut state::App) {
     clear_shot(app);
     app.chat.error = None;
     app.chat.retryable = false;
+    app.chat.output_limited = false;
     // Back to the base auth step (signin), never a stale settings page.
     app.close_overlay();
     push_web(app);
@@ -1427,6 +1441,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             app.chat.context_usage = None;
             app.chat.error = saved.error;
             app.chat.retryable = saved.retryable;
+            app.chat.output_limited = saved.output_limited;
             if let Some(reply) = app.replies.values().find(|r| r.session_id == id) {
                 app.chat.history = reply.chat.history.clone();
                 app.chat.stream = reply.chat.stream.clone();
@@ -1435,6 +1450,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 app.chat.context_usage = reply.chat.context_usage;
                 app.chat.error = None;
                 app.chat.retryable = false;
+                app.chat.output_limited = false;
             }
             app.session_id = saved.id;
             app.session_title = saved.title;
@@ -1516,6 +1532,28 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
         }
         Some("retry_chat") => {
             if !app.chat.streaming && app.chat.retryable {
+                let extend_output = if app.chat.output_limited {
+                    match app.chat.context_usage {
+                        Some((used, window, _))
+                            if window.saturating_sub(used)
+                                > connector::context::preferred_output(window) =>
+                        {
+                            true
+                        }
+                        _ => {
+                            app.chat.retryable = false;
+                            app.chat.output_limited = false;
+                            app.chat.error = Some(
+                                "This model's context cannot fit a longer reply. Choose a model with more context or shorten the request."
+                                    .into(),
+                            );
+                            push_web(app);
+                            return;
+                        }
+                    }
+                } else {
+                    false
+                };
                 if let Some(connection) = app.chat.tokens.clone() {
                     if app
                         .chat
@@ -1526,7 +1564,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                         // Retry replaces the interrupted answer while preserving its prompt.
                         app.chat.history.pop();
                     }
-                    spawn_chat_reply(app, connection, None);
+                    spawn_chat_reply(app, connection, None, extend_output);
                 }
             }
         }
@@ -1605,16 +1643,24 @@ fn submit_chat(app: &mut state::App, raw: &str) {
     } else {
         app.chat.push_history(state::Role::User, text);
     }
-    spawn_chat_reply(app, api_key, shot.map(|(full, _)| full));
+    spawn_chat_reply(app, api_key, shot.map(|(full, _)| full), false);
 }
 
-fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot: Option<String>) {
+fn spawn_chat_reply(
+    app: &mut state::App,
+    api_key: connector::auth::ApiKey,
+    shot: Option<String>,
+    extend_output: bool,
+) {
     let session_id = app.session_id.clone();
     let needs_title = app.session_title.trim().is_empty();
     app.chat.error = None;
-    app.chat.retryable = false;
     app.chat.notice = None;
+    // Archive before clearing: a crash mid-retry still reopens the prior
+    // output-limited stop, so its retry keeps the raised allowance.
     archive_current(app);
+    app.chat.retryable = false;
+    app.chat.output_limited = false;
     let (turn, cancel) = start_reply(app);
     // A sent prompt owns the island — drop any overlay (menu/notifications/
     // settings) so the live stream shows on the chat page.
@@ -1679,17 +1725,17 @@ fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot
         let mut reply = String::new();
         // One retry: a project-blocked model (403) falls through to the
         // next catalog model instead of failing the turn.
-        let mut retried = false;
-        let mut fallback = |error: &str, model: &str| {
+        let retried = std::cell::Cell::new(false);
+        let fallback = |error: &str, model: &str| {
             if api_key.is_custom()
                 || shot.is_some()
-                || retried
+                || retried.get()
                 || error != connector::chat::MODEL_UNAVAILABLE_MSG
                 || cancelled()
             {
                 return None;
             }
-            retried = true;
+            retried.set(true);
             let next = connector::auth::pick_model_excluding(&api_key.key, &[model]).ok()?;
             if next == model || cancelled() {
                 return None;
@@ -1709,15 +1755,41 @@ fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot
                 (Some(_), true) => 1_024,
                 (Some(_), false) => 2_048,
             };
-            let mut plan = match connector::context::plan(
+            let mut plan = match connector::context::plan_with_output(
                 &history,
                 previous_summary.as_ref(),
                 window,
                 &system_prompt,
                 image_tokens,
+                if extend_output {
+                    connector::context::retry_output(window)
+                } else {
+                    connector::context::preferred_output(window)
+                },
             ) {
                 Ok(plan) => plan,
                 Err(message) => {
+                    // A cached Groq model can disappear from the account's
+                    // catalog while a small estimated window blocks planning.
+                    // Refresh the pick once, within the same fallback limit.
+                    let refreshed = (!api_key.is_custom()
+                        && shot.is_none()
+                        && !retried.get()
+                        && api_key.fixed_model().is_none())
+                    .then(|| connector::auth::list_models(&api_key.key).ok())
+                    .flatten()
+                    .and_then(|models| {
+                        if models.iter().any(|m| m.slug == current) {
+                            return None;
+                        }
+                        connector::auth::pick_model_from(models.iter().map(|m| m.slug.as_str()))
+                    });
+                    if let Some(next) = refreshed {
+                        retried.set(true);
+                        current = next.clone();
+                        post_worker_payload(hwnd, WM_CHAT, CHAT_MODEL, (turn, next));
+                        continue 'model;
+                    }
                     post_worker_payload(hwnd, WM_CHAT, CHAT_ERROR, (turn, message));
                     return;
                 }
@@ -1753,6 +1825,7 @@ fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot
                     let next = connector::chat::fetch_summary(
                         &api_key,
                         &current,
+                        &session_id,
                         summary.as_deref(),
                         &turns,
                         request.output_tokens,
@@ -1864,9 +1937,13 @@ fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot
                             .unwrap_or_else(|| {
                                 (history.last().map_or("", |turn| turn.1.as_str()), &clean)
                             });
-                        if let Some(title) =
-                            connector::chat::fetch_title(&api_key, &current, question, answer)
-                        {
+                        if let Some(title) = connector::chat::fetch_title(
+                            &api_key,
+                            &current,
+                            &session_id,
+                            question,
+                            answer,
+                        ) {
                             if cancelled() {
                                 return;
                             }
@@ -1939,7 +2016,7 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
                 app.chat.stream = reply.chat.stream.clone();
                 // Networking and accumulation are native; a hidden page need not paint tokens.
                 if viewing_chat(app, &app.session_id) {
-                    push_web_throttled(app);
+                    push_web_stream(app);
                 }
             }
         }
@@ -3047,6 +3124,35 @@ mod tests {
     }
 
     #[test]
+    fn archive_marks_unanswered_text_turn_retryable() {
+        let _data = TempDataDir::set();
+        let mut app = blank_app();
+        app.session_id = "pending".into();
+        app.chat
+            .push_history(state::Role::User, "unanswered".into());
+        archive_current(&mut app);
+        let saved = sessions::load_sessions().pop().unwrap();
+        assert!(saved.retryable);
+        assert!(!saved.output_limited);
+    }
+
+    #[test]
+    fn output_limit_stop_saves_retryable_flag() {
+        let _data = TempDataDir::set();
+        let mut app = blank_app();
+        let (turn, _) = test_reply(&mut app, "limit");
+        reply_text(
+            &mut app,
+            CHAT_ERROR,
+            turn,
+            connector::chat::OUTPUT_LIMIT_MSG,
+        );
+        let saved = sessions::load_sessions().pop().unwrap();
+        assert!(saved.retryable);
+        assert!(saved.output_limited);
+    }
+
+    #[test]
     fn context_checkpoint_follows_its_session_and_ignores_cancelled_results() {
         let _data = TempDataDir::set();
         let mut app = blank_app();
@@ -3142,6 +3248,9 @@ mod tests {
                         "application/json",
                         false,
                     )
+                } else if first.starts_with("POST /api/show ") {
+                    // No configured num_ctx: the running allocation decides.
+                    ("{}".to_owned(), "application/json", false)
                 } else if request["stream"] == true {
                     let messages = request["messages"].as_array().unwrap();
                     assert!(messages[0]["content"]

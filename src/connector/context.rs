@@ -7,6 +7,7 @@ type HistoryTurn = (Role, String, Option<String>);
 const MESSAGE_OVERHEAD: usize = 12;
 const REQUEST_OVERHEAD: usize = 320;
 const SUMMARY_TOKENS: usize = 768;
+const MIN_OUTPUT_TOKENS: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ContextSummary {
@@ -86,6 +87,17 @@ fn previous_summary<'a>(
     })
 }
 
+/// The reply size a normal turn asks for. A retry after an output-limit stop
+/// asks for more (see [`retry_output`]).
+pub fn preferred_output(window: usize) -> usize {
+    (window / 8).clamp(MIN_OUTPUT_TOKENS, 2048)
+}
+
+/// A larger allowance for the retry of an output-limited turn.
+pub fn retry_output(window: usize) -> usize {
+    (window / 4).clamp(256, 4096)
+}
+
 pub fn plan(
     history: &[HistoryTurn],
     previous: Option<&ContextSummary>,
@@ -93,9 +105,25 @@ pub fn plan(
     system_prompt: &str,
     image_tokens: usize,
 ) -> Result<ContextPlan, String> {
-    let output_tokens = (window / 8).clamp(128, 2048);
+    plan_with_output(
+        history,
+        previous,
+        window,
+        system_prompt,
+        image_tokens,
+        preferred_output(window),
+    )
+}
+
+pub fn plan_with_output(
+    history: &[HistoryTurn],
+    previous: Option<&ContextSummary>,
+    window: usize,
+    system_prompt: &str,
+    image_tokens: usize,
+    preferred_output: usize,
+) -> Result<ContextPlan, String> {
     let overhead = REQUEST_OVERHEAD + message_tokens(system_prompt) + image_tokens;
-    let budget = window.saturating_sub(output_tokens);
     let Some(latest_user) = history.iter().rposition(|turn| turn.0 == Role::User) else {
         return Err("Enter a prompt before sending.".into());
     };
@@ -103,11 +131,17 @@ pub fn plan(
         .iter()
         .map(|turn| message_tokens(&turn.1))
         .sum();
-    if overhead + latest_tokens > budget {
+    // Keep the preferred reply when it fits; otherwise shrink the reply to
+    // the room left after the required input, and only reject when even the
+    // minimum reply no longer fits.
+    let available = window.saturating_sub(overhead + latest_tokens);
+    let output_tokens = preferred_output.max(MIN_OUTPUT_TOKENS).min(available);
+    if output_tokens < MIN_OUTPUT_TOKENS {
         return Err(format!(
             "This prompt exceeds the model's {window}-token context. Shorten it or remove the screenshot."
         ));
     }
+    let budget = window - output_tokens;
 
     let previous = previous_summary(history, previous, latest_user);
     let start = previous.map_or(0, |summary| summary.through);
@@ -281,6 +315,32 @@ mod tests {
         assert_eq!(plan.turns.len(), history.len());
         assert!(plan.summary.is_none());
         assert!(plan.input_tokens + plan.output_tokens <= 4096);
+    }
+
+    #[test]
+    fn shrinks_reply_allowance_before_rejecting_the_prompt() {
+        let window = 4096;
+        let prompt = "x".repeat(7000);
+        let fitted = plan(
+            &[turn(Role::User, &prompt)],
+            None,
+            window,
+            "Instructions",
+            0,
+        )
+        .unwrap();
+        assert!(fitted.output_tokens < preferred_output(window));
+        assert_eq!(fitted.input_tokens + fitted.output_tokens, window);
+
+        let too_big = "x".repeat(7600);
+        assert!(plan(
+            &[turn(Role::User, &too_big)],
+            None,
+            window,
+            "Instructions",
+            0
+        )
+        .is_err());
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub struct Session {
     #[serde(default)]
     pub retryable: bool,
     #[serde(default)]
+    pub output_limited: bool,
+    #[serde(default)]
     pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

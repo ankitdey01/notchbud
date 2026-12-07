@@ -250,6 +250,7 @@ fn valid_window(tokens: usize) -> Option<usize> {
 }
 
 fn model_context(model: &Value) -> Option<usize> {
+    let nested = model["limit"]["context"].as_u64();
     [
         "context_window",
         "context_length",
@@ -258,9 +259,15 @@ fn model_context(model: &Value) -> Option<usize> {
     ]
     .into_iter()
     .filter_map(|field| model[field].as_u64())
+    .chain(nested)
     .filter_map(|value| usize::try_from(value).ok().and_then(valid_window))
     .min()
 }
+
+/// Ollama's OpenAI-compatible request reloads a differently-sized model at
+/// the server default, so a native request's larger `/api/ps` allocation is
+/// not guaranteed to survive the app's turn.
+const OLLAMA_DEFAULT_CONTEXT: usize = 4_096;
 
 fn ollama_running_context(response: &Value, model: &str) -> Option<usize> {
     let match_id = |id: &str| {
@@ -276,6 +283,7 @@ fn ollama_running_context(response: &Value, model: &str) -> Option<usize> {
                 .any(match_id)
         })
         .and_then(model_context)
+        .map(|context| context.min(OLLAMA_DEFAULT_CONTEXT))
 }
 
 fn ollama_configured_context(response: &Value) -> Option<usize> {
@@ -326,9 +334,9 @@ pub fn resolve_context_window(connection: &ApiKey, model: &str) -> ModelContext 
         .user_agent(USER_AGENT)
         .redirects(0)
         .build();
-    let request = |method, url: &str| {
+    let request = |method, url: &str, auth: bool| {
         let mut req = agent.request(method, url).set("accept", "application/json");
-        if !connection.key.is_empty() {
+        if auth && !connection.key.is_empty() {
             req = req.set("authorization", &format!("Bearer {}", connection.key));
         }
         req
@@ -346,23 +354,27 @@ pub fn resolve_context_window(connection: &ApiKey, model: &str) -> ModelContext 
             local.then_some(root)
         })
         .and_then(|root| {
-            let running = request("GET", &format!("{root}/api/ps"))
-                .call()
+            // Native probes stay unauthenticated: `/api` may route to a
+            // different local backend than the configured `/v1` API, and
+            // Ollama itself serves these routes without a key.
+            let configured = request("POST", &format!("{root}/api/show"), false)
+                .set("content-type", "application/json")
+                .send_string(&serde_json::json!({ "model": model }).to_string())
                 .ok()
                 .map(body_json)
-                .and_then(|body| ollama_running_context(&body, model));
-            running.or_else(|| {
-                request("POST", &format!("{root}/api/show"))
-                    .set("content-type", "application/json")
-                    .send_string(&serde_json::json!({ "model": model }).to_string())
+                .as_ref()
+                .and_then(ollama_configured_context);
+            configured.or_else(|| {
+                request("GET", &format!("{root}/api/ps"), false)
+                    .call()
                     .ok()
                     .map(body_json)
                     .as_ref()
-                    .and_then(ollama_configured_context)
+                    .and_then(|body| ollama_running_context(body, model))
             })
         });
     let discovered = ollama.or_else(|| {
-        let body = body_json(request("GET", &connection.models_url()).call().ok()?);
+        let body = body_json(request("GET", &connection.models_url(), true).call().ok()?);
         let item = body["data"]
             .as_array()?
             .iter()
@@ -603,10 +615,32 @@ mod tests {
         assert_eq!(ollama_running_context(&loaded, "chat"), Some(4096));
         assert_eq!(ollama_running_context(&loaded, "chat:custom"), None);
 
+        // A native request can load 32768; the app's OpenAI request would
+        // reload at the server default, so the larger allocation is capped.
+        let native = serde_json::json!({"models":[
+            {"model":"chat:latest","context_length":32768}
+        ]});
+        assert_eq!(ollama_running_context(&native, "chat"), Some(4096));
+
         let mut show = serde_json::json!({"model_info":{"llama.context_length":131072}});
         assert_eq!(ollama_configured_context(&show), None);
         show["parameters"] = serde_json::json!("temperature 0.7\nnum_ctx 16384");
         assert_eq!(ollama_configured_context(&show), Some(16384));
+    }
+
+    #[test]
+    fn model_context_reads_nested_limit_context() {
+        assert_eq!(
+            model_context(&serde_json::json!({"limit": {"context": 32768}})),
+            Some(32768)
+        );
+        assert_eq!(
+            model_context(&serde_json::json!({
+                "context_length": 4096,
+                "limit": {"context": 32768},
+            })),
+            Some(4096)
+        );
     }
 
     #[test]

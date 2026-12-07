@@ -289,6 +289,9 @@ pub struct Chat {
     pub context_compacting: bool,
     pub context_usage: Option<(usize, usize, bool)>,
     pub retryable: bool,
+    /// The last attempt stopped at the model's output allowance, so its
+    /// retry asks for a larger reply instead of repeating the same stop.
+    pub output_limited: bool,
     pub streaming: bool,
     /// Browser sign-in in progress (tray Connect clicked).
     pub signing_in: bool,
@@ -317,6 +320,7 @@ impl Chat {
             context_compacting: false,
             context_usage: None,
             retryable: false,
+            output_limited: false,
             streaming: false,
             signing_in: false,
             notice: None,
@@ -420,6 +424,15 @@ impl Chat {
             "customCatalogLoading": self.catalog_loading,
             "customCatalogChecked": self.catalog_checked,
             "customCatalogRejected": self.catalog_rejected,
+        })
+    }
+
+    /// Delta-only payload: a streamed token does not reserialize the whole
+    /// transcript. Full renders still carry `history` via [`ui_state`].
+    pub fn stream_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "stream": self.stream,
+            "streaming": self.streaming,
         })
     }
 }
