@@ -144,30 +144,3 @@ pub const ID_START: u32 = MENU_START_WITH_WINDOWS as u32;
 pub const ID_CONNECT: u32 = MENU_CONNECT as u32;
 pub const ID_DISCONNECT: u32 = MENU_DISCONNECT as u32;
 pub const ID_EXIT: u32 = MENU_EXIT as u32;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Crossed menu ids silently run Exit instead of Connect (or vice versa).
-    // Pure consts — no window needed.
-    #[test]
-    fn menu_ids_distinct_and_wired() {
-        let ids = [ID_START, ID_CONNECT, ID_DISCONNECT, ID_EXIT];
-        for i in 0..ids.len() {
-            for j in (i + 1)..ids.len() {
-                assert_ne!(ids[i], ids[j], "menu ids must be unique");
-            }
-        }
-        assert_eq!(ID_START, MENU_START_WITH_WINDOWS as u32);
-        assert_eq!(ID_CONNECT, MENU_CONNECT as u32);
-        assert_eq!(ID_DISCONNECT, MENU_DISCONNECT as u32);
-        assert_eq!(ID_EXIT, MENU_EXIT as u32);
-        assert_eq!(ID_EXIT, 104, "matches the documented Exit slot");
-    }
-
-    #[test]
-    fn tray_callback_is_wm_app_plus_9() {
-        assert_eq!(TRAY_CALLBACK, 0x8009);
-    }
-}

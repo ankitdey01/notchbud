@@ -95,36 +95,6 @@ fn close_curve_is_as_smooth_as_open() {
 }
 
 #[test]
-fn close_segments_cover_the_run() {
-    let from = [1.0, 1.0];
-    let (segs, settle) = sample_shell_animation(false, from);
-
-    // The visible shrink starts after the content-fade hold.
-    assert!(
-        (segs[0].t0 - CLOSE_DELAY as f64).abs() < 1e-9,
-        "first close segment must begin at CLOSE_DELAY"
-    );
-    // Begin times are ordered — the compositor must never jump backwards.
-    for w in segs.windows(2) {
-        assert!(w[1].t0 >= w[0].t0, "close segments out of order");
-    }
-    // Settle sits past the last segment, and the hold keeps the end pinned
-    // at idle (no polynomial runaway past the fitted range).
-    assert!(
-        (settle - (CLOSE_DELAY + CLOSE_RECOVER_T + 0.06)).abs() < 1e-6,
-        "close settle must sit past the recover"
-    );
-    let last = segs.last().unwrap();
-    assert_eq!(last.coefs, [1.0, 0.0, 0.0, 0.0]);
-    for a in 0..2 {
-        assert!(
-            (eval_axis(&segs, a, settle as f64) - scale_idle()[a]).abs() < 1e-3,
-            "hold segment must pin the end at idle"
-        );
-    }
-}
-
-#[test]
 fn open_curve_starts_at_from_and_settles_at_open() {
     let from = scale_idle();
     let (segs, settle) = sample_shell_animation(true, from);

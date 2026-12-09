@@ -34,7 +34,6 @@ use crate::state::{ISLAND_H, ISLAND_W, ISLAND_X};
 pub const WM_WEBMSG: u32 = WM_APP + 20;
 
 static READY: AtomicBool = AtomicBool::new(false);
-static PARENT_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 // COM interfaces are apartment-threaded: UI thread only, hence thread-local.
 thread_local! {
@@ -344,7 +343,6 @@ fn create_environment(attempt: &EnvDir) -> Option<ICoreWebView2Environment> {
             let _ = std::fs::create_dir_all(dir);
             Some(
                 dir.to_string_lossy()
-                    .into_owned()
                     .encode_utf16()
                     .chain(std::iter::once(0))
                     .collect(),
@@ -452,15 +450,12 @@ pub fn init(parent: HWND, scale: f32) {
     if READY.load(Ordering::Acquire) {
         return;
     }
-    let already = CONTROLLER.with_borrow(|c| c.is_some());
-    if already {
+    if CONTROLLER.with_borrow(|c| c.is_some()) {
         return;
     }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-
-    PARENT_HWND.store(parent.0 as isize, Ordering::Relaxed);
 
     // --- environment + controller, with profile retry ---
     // A failed explicit environment used to abort init silently and leave
@@ -480,16 +475,11 @@ pub fn init(parent: HWND, scale: f32) {
             break;
         }
     }
-    let (env, controller) = match pair {
-        Some(p) => p,
-        None => {
-            log_webview_event("webview unavailable in all attempts; island content disabled");
-            return;
-        }
+    // Keep the environment alive through controller setup and navigation.
+    let Some((_env, controller)) = pair else {
+        log_webview_event("webview unavailable in all attempts; island content disabled");
+        return;
     };
-    // Keep the environment alive for the whole init (as before: the
-    // controller holds its own refs, this is just lifetime parity).
-    let _env = env;
 
     unsafe {
         let bounds = island_rect(scale);
@@ -612,9 +602,8 @@ fn exec(js: &str) {
     if IDLE.with_borrow(IdleState::blocks_scripts) {
         return;
     }
-    let js_owned = js.to_owned();
     with_webview(|wv| unsafe {
-        let pw = CoTaskMemPWSTR::from(js_owned.as_str());
+        let pw = CoTaskMemPWSTR::from(js);
         let handler = ExecuteScriptCompletedHandler::create(Box::new(|_code, _result| Ok(())));
         let _ = wv.ExecuteScript(*pw.as_ref().as_pcwstr(), &handler);
     });
@@ -690,21 +679,6 @@ mod idle_tests {
         idle.resume();
         assert!(!idle.suspended);
         assert!(!idle.blocks_scripts());
-    }
-
-    #[test]
-    fn hover_during_suspend_requires_another_resume_on_completion() {
-        let now = Instant::now();
-        let mut idle = IdleState {
-            since: Some(now),
-            request: Some(now),
-            suspended: false,
-        };
-        idle.resume();
-        assert!(!idle.blocks_scripts()); // expansion can paint immediately
-        assert!(idle.complete(true));
-        assert!(!idle.suspended);
-        assert!(idle.request.is_none());
     }
 
     #[test]

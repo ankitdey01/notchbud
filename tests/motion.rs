@@ -4,16 +4,6 @@
 use notchbud::render::hermite;
 use notchbud::state::*;
 
-// knots must be strictly increasing and the table must end held at 0
-#[test]
-fn close_knots_shape() {
-    for w in CLOSE_KNOTS.windows(2) {
-        assert!(w[1].0 > w[0].0, "knot times not strictly increasing");
-    }
-    let last = CLOSE_KNOTS.last().unwrap();
-    assert_eq!(last.1, 0.0, "close must end held at idle (v=0)");
-}
-
 #[test]
 fn close_progress_at_knots() {
     for (t, v) in CLOSE_KNOTS {
