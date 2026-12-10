@@ -31,6 +31,8 @@ pub struct Session {
     #[serde(
         default,
         rename = "exhausted_output_tokens",
+        alias = "output_limited",
+        deserialize_with = "deserialize_output_limit",
         skip_serializing_if = "Option::is_none"
     )]
     pub output_limited: Option<usize>,
@@ -38,6 +40,22 @@ pub struct Session {
     pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn deserialize_output_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<usize>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Limit {
+        Tokens(usize),
+        Legacy(bool),
+    }
+    Ok(match Option::<Limit>::deserialize(deserializer)? {
+        Some(Limit::Tokens(tokens)) => Some(tokens),
+        Some(Limit::Legacy(true)) => Some(0),
+        _ => None,
+    })
 }
 
 impl Session {

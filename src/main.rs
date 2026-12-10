@@ -743,7 +743,7 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
     let exhausted = error.as_deref() == Some(NO_EXTRA_OUTPUT_MSG);
     let output_limited = if error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG) {
         reply.output_tokens
-    } else if error.is_some() && !exhausted && reply.chat.stream.is_empty() {
+    } else if error.is_some() && !exhausted {
         reply.previous_output_limit
     } else {
         None
@@ -761,6 +761,12 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
             error
         }
     });
+    if error.is_some() && error.as_deref() != Some(connector::chat::OUTPUT_LIMIT_MSG) {
+        if let Some(previous) = reply.replaced_answer.take() {
+            // A failed retry must not replace the saved answer with a shorter fragment.
+            reply.chat.stream = previous;
+        }
+    }
     if !reply.chat.stream.is_empty() {
         let text = std::mem::take(&mut reply.chat.stream);
         reply.chat.push_history(state::Role::Assistant, text);
@@ -3177,6 +3183,37 @@ mod tests {
     }
 
     #[test]
+    fn retry_failure_keeps_saved_answer_and_output_allowance() {
+        let _data = TempDataDir::set();
+        for (error, expected_text, expected_limit) in [
+            (
+                Some("Connection dropped"),
+                "Earlier partial answer",
+                Some(256),
+            ),
+            (
+                Some(connector::chat::OUTPUT_LIMIT_MSG),
+                "New reply",
+                Some(512),
+            ),
+            (None, "New reply", None),
+        ] {
+            let mut app = blank_app();
+            let (turn, _) = test_reply(&mut app, "retry");
+            let reply = app.replies.get_mut(&turn).unwrap();
+            reply.replaced_answer = Some("Earlier partial answer".into());
+            reply.previous_output_limit = Some(256);
+            reply.output_tokens = Some(512);
+            reply.chat.stream = "New reply".into();
+            finish_reply(&mut app, turn, error.map(str::to_owned));
+            let saved = sessions::load_sessions().pop().unwrap();
+            assert_eq!(saved.messages.last().unwrap().text, expected_text);
+            assert_eq!(saved.output_limited, expected_limit);
+            assert_eq!(saved.retryable, error.is_some());
+        }
+    }
+
+    #[test]
     fn output_limit_stop_restores_legacy_retry_state() {
         let _data = TempDataDir::set();
         let mut app = blank_app();
@@ -3185,7 +3222,6 @@ mod tests {
             "messages": [{"role": "user", "text": "question limit"}],
             "retryable": true,
             "output_limited": true,
-            "error": connector::chat::OUTPUT_LIMIT_MSG,
         });
         std::fs::write(sessions::sessions_path().unwrap(), format!("[{legacy}]")).unwrap();
         app.sessions = sessions::load_sessions();
