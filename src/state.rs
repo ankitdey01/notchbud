@@ -291,7 +291,7 @@ pub struct Chat {
     pub retryable: bool,
     /// The last attempt stopped at the model's output allowance, so its
     /// retry asks for a larger reply instead of repeating the same stop.
-    pub output_limited: bool,
+    pub output_limited: Option<usize>,
     pub streaming: bool,
     /// Browser sign-in in progress (tray Connect clicked).
     pub signing_in: bool,
@@ -320,7 +320,7 @@ impl Chat {
             context_compacting: false,
             context_usage: None,
             retryable: false,
-            output_limited: false,
+            output_limited: None,
             streaming: false,
             signing_in: false,
             notice: None,
@@ -441,6 +441,9 @@ impl Chat {
 pub struct PendingReply {
     pub session_id: String,
     pub chat: Chat,
+    pub replaced_answer: Option<String>,
+    pub previous_output_limit: Option<usize>,
+    pub output_tokens: Option<usize>,
     /// Provider captured by this turn; late errors must not affect a replacement.
     pub connection: Option<crate::connector::auth::ApiKey>,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,

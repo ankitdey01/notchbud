@@ -4,7 +4,7 @@
          xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap uap5 rescap">
-  <!-- Local/test identity only. Replace with assigned Partner Center values before Store submission. -->
+  <!-- The Store build applies the identity from StoreIdentity.psd1. -->
   <Identity Name="Notchbud.LocalTest" Publisher="CN=Notchbud Local Test" Version="0.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Notchbud (Local Test)</DisplayName>

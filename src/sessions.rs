@@ -28,8 +28,12 @@ pub struct Session {
     pub context_summary: Option<ContextSummary>,
     #[serde(default)]
     pub retryable: bool,
-    #[serde(default)]
-    pub output_limited: bool,
+    #[serde(
+        default,
+        rename = "exhausted_output_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_limited: Option<usize>,
     #[serde(default)]
     pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

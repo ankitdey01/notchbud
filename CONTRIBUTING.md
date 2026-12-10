@@ -77,10 +77,36 @@ cargo build --release
 
 The setup exe lands in `installer/Output/` — gitignored, built by the release workflow, never commit it. The install is per user with no admin rights.
 
+## Release verification and rollback
+
+Before tagging, run the checks above, build the release executable, and check the
+island at 420×140: provider setup, Send/Stop, session reopen, title generation,
+and Retry after an incomplete response. The isolated MSIX workflow checks package
+validation, temporary signing, installation, and Start-menu activation; it does
+not certify Store eligibility or interactive desktop behavior.
+
+After publishing, verify the tag points to the reviewed commit, the Release job
+succeeded, and every advertised asset is present with the expected version.
+Watch reported crashes, chat failures, and session persistence regressions.
+
+If a release breaks these flows, stop distributing it and publish a higher patch
+version reverting the faulty change. Before any manual downgrade, exit Notchbud
+and back up `%APPDATA%\notchbud` (or `NOTCHBUD_DATA_DIR`); older versions may trim
+long transcripts when saving. Keep the backup and do not select data deletion in
+the uninstaller. MSIX updates must retain their identity and increase their
+four-part package version. Verify launch, saved chats, and provider access again
+after recovery.
+
 ## Releases
 
 Releases are maintainer driven through `.github/workflows/release.yml`:
 
-1. Update the version in `Cargo.toml` and in `installer/notchbud.iss`.
+1. Update the version in `Cargo.toml`, `Cargo.lock`, and `installer/notchbud.iss`.
+   For a Store update, also increase the four-part version in
+   `installer/msix/StoreIdentity.psd1` (the final part must remain zero).
 2. Commit and push a tag like `v0.1.3`. The tag must match `Cargo.toml` or the workflow fails.
-3. The workflow runs tests, builds the release binary, builds the installer, and publishes both to GitHub Releases.
+3. The workflow runs tests, builds the x64 executable, installer, and Store MSIX,
+   and publishes all three with the MSIX checksum to GitHub Releases.
+   The MSIX is an unsigned Partner Center upload artifact, not a sideload installer.
+   See [MSIX build and Store submission](installer/msix/README.md) for identity,
+   validation, and submission automation setup.

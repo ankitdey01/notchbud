@@ -104,7 +104,10 @@ struct ContextReady {
     turn: u32,
     summary: Option<connector::context::ContextSummary>,
     usage: (usize, usize, bool),
+    output_tokens: usize,
 }
+const NO_EXTRA_OUTPUT_MSG: &str =
+    "This reply cannot be extended further. Shorten the request or choose a model with more context.";
 /// A catalog worker's reply: its generation tag plus the fetched models or
 /// the failure that blocked listing them. The tag drops stale results that
 /// arrive after the user moved on.
@@ -631,7 +634,12 @@ fn handle_tray_menu(app: &mut state::App) {
 /// Archive the live turns into the local sessions list (newest first,
 /// capped, saved to sessions.json). No-op when there is nothing to keep.
 fn archive_current(app: &mut state::App) {
-    if app.chat.history.is_empty() {
+    if app.chat.history.is_empty()
+        || app
+            .replies
+            .values()
+            .any(|reply| reply.session_id == app.session_id)
+    {
         return;
     }
     if app.session_id.trim().is_empty() {
@@ -651,7 +659,7 @@ fn archive_current(app: &mut state::App) {
         .history
         .last()
         .is_some_and(|(role, _, image)| *role == state::Role::User && image.is_none());
-    snap.retryable = app.chat.retryable || unanswered;
+    snap.retryable = app.chat.retryable || (unanswered && app.chat.error.is_none());
     snap.output_limited = app.chat.output_limited;
     sessions::upsert(&mut app.sessions, snap);
     sessions::save_sessions(&app.sessions);
@@ -670,7 +678,7 @@ fn begin_session(app: &mut state::App) {
     app.chat.history.clear();
     app.chat.error = None;
     app.chat.retryable = false;
-    app.chat.output_limited = false;
+    app.chat.output_limited = None;
     app.chat.notice = None;
     app.chat.streaming = false;
     app.chat.context_summary = None;
@@ -699,6 +707,9 @@ fn start_reply(app: &mut state::App) -> (u32, Arc<AtomicBool>) {
         state::PendingReply {
             session_id: app.session_id.clone(),
             chat,
+            replaced_answer: None,
+            previous_output_limit: None,
+            output_tokens: None,
             connection: app.chat.tokens.clone(),
             cancel: cancel.clone(),
         },
@@ -729,13 +740,20 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
         return;
     };
     let visible = viewing_chat(app, &reply.session_id);
-    let output_limited = error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG);
+    let exhausted = error.as_deref() == Some(NO_EXTRA_OUTPUT_MSG);
+    let output_limited = if error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG) {
+        reply.output_tokens
+    } else if error.is_some() && !exhausted && reply.chat.stream.is_empty() {
+        reply.previous_output_limit
+    } else {
+        None
+    };
     let last_user = reply
         .chat
         .history
         .last()
         .filter(|msg| msg.0 == state::Role::User);
-    let retryable = error.is_some() && last_user.is_some_and(|msg| msg.2.is_none());
+    let retryable = error.is_some() && !exhausted && last_user.is_some_and(|msg| msg.2.is_none());
     let error = error.map(|error| {
         if last_user.is_some_and(|msg| msg.2.is_some()) {
             format!("{error} Capture a new screenshot to send it again.")
@@ -746,6 +764,10 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
     if !reply.chat.stream.is_empty() {
         let text = std::mem::take(&mut reply.chat.stream);
         reply.chat.push_history(state::Role::Assistant, text);
+    } else if error.is_some() {
+        if let Some(text) = reply.replaced_answer {
+            reply.chat.push_history(state::Role::Assistant, text);
+        }
     }
     let title = app
         .sessions
@@ -840,7 +862,7 @@ fn disconnect(app: &mut state::App) {
     clear_shot(app);
     app.chat.error = None;
     app.chat.retryable = false;
-    app.chat.output_limited = false;
+    app.chat.output_limited = None;
     // Back to the base auth step (signin), never a stale settings page.
     app.close_overlay();
     push_web(app);
@@ -1441,7 +1463,12 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             app.chat.context_usage = None;
             app.chat.error = saved.error;
             app.chat.retryable = saved.retryable;
-            app.chat.output_limited = saved.output_limited;
+            app.chat.output_limited = saved.output_limited.or_else(|| {
+                // Older records kept the output-limit error but had no token count.
+                (app.chat.retryable
+                    && app.chat.error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG))
+                .then_some(0)
+            });
             if let Some(reply) = app.replies.values().find(|r| r.session_id == id) {
                 app.chat.history = reply.chat.history.clone();
                 app.chat.stream = reply.chat.stream.clone();
@@ -1450,7 +1477,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 app.chat.context_usage = reply.chat.context_usage;
                 app.chat.error = None;
                 app.chat.retryable = false;
-                app.chat.output_limited = false;
+                app.chat.output_limited = None;
             }
             app.session_id = saved.id;
             app.session_title = saved.title;
@@ -1532,39 +1559,8 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
         }
         Some("retry_chat") => {
             if !app.chat.streaming && app.chat.retryable {
-                let extend_output = if app.chat.output_limited {
-                    match app.chat.context_usage {
-                        Some((used, window, _))
-                            if window.saturating_sub(used)
-                                > connector::context::preferred_output(window) =>
-                        {
-                            true
-                        }
-                        _ => {
-                            app.chat.retryable = false;
-                            app.chat.output_limited = false;
-                            app.chat.error = Some(
-                                "This model's context cannot fit a longer reply. Choose a model with more context or shorten the request."
-                                    .into(),
-                            );
-                            push_web(app);
-                            return;
-                        }
-                    }
-                } else {
-                    false
-                };
                 if let Some(connection) = app.chat.tokens.clone() {
-                    if app
-                        .chat
-                        .history
-                        .last()
-                        .is_some_and(|msg| msg.0 == state::Role::Assistant)
-                    {
-                        // Retry replaces the interrupted answer while preserving its prompt.
-                        app.chat.history.pop();
-                    }
-                    spawn_chat_reply(app, connection, None, extend_output);
+                    spawn_chat_reply(app, connection, None, true);
                 }
             }
         }
@@ -1650,18 +1646,34 @@ fn spawn_chat_reply(
     app: &mut state::App,
     api_key: connector::auth::ApiKey,
     shot: Option<String>,
-    extend_output: bool,
+    retry: bool,
 ) {
     let session_id = app.session_id.clone();
     let needs_title = app.session_title.trim().is_empty();
+    let previous_output_limit = if retry { app.chat.output_limited } else { None };
+    let replaced_answer = if retry
+        && app
+            .chat
+            .history
+            .last()
+            .is_some_and(|msg| msg.0 == state::Role::Assistant)
+    {
+        app.chat.history.pop().map(|(_, text, _)| text)
+    } else {
+        None
+    };
     app.chat.error = None;
     app.chat.notice = None;
-    // Archive before clearing: a crash mid-retry still reopens the prior
-    // output-limited stop, so its retry keeps the raised allowance.
-    archive_current(app);
     app.chat.retryable = false;
-    app.chat.output_limited = false;
+    app.chat.output_limited = None;
+    // Keep the saved partial answer until the retry produces a result.
+    if !retry {
+        archive_current(app);
+    }
     let (turn, cancel) = start_reply(app);
+    let pending = app.replies.get_mut(&turn).unwrap();
+    pending.replaced_answer = replaced_answer;
+    pending.previous_output_limit = previous_output_limit;
     // A sent prompt owns the island — drop any overlay (menu/notifications/
     // settings) so the live stream shows on the chat page.
     app.close_overlay();
@@ -1761,7 +1773,7 @@ fn spawn_chat_reply(
                 window,
                 &system_prompt,
                 image_tokens,
-                if extend_output {
+                if previous_output_limit.is_some() {
                     connector::context::retry_output(window)
                 } else {
                     connector::context::preferred_output(window)
@@ -1794,6 +1806,15 @@ fn spawn_chat_reply(
                     return;
                 }
             };
+            if previous_output_limit.is_some_and(|previous| plan.output_tokens <= previous) {
+                post_worker_payload(
+                    hwnd,
+                    WM_CHAT,
+                    CHAT_ERROR,
+                    (turn, NO_EXTRA_OUTPUT_MSG.to_owned()),
+                );
+                return;
+            }
             let summary_request = match connector::context::summary_request(
                 &history,
                 previous_summary.as_ref(),
@@ -1876,6 +1897,7 @@ fn spawn_chat_reply(
                     turn,
                     summary: plan.summary.clone(),
                     usage: (plan.input_tokens, window, model_context.estimated),
+                    output_tokens: plan.output_tokens,
                 },
             );
             let messages: Vec<_> = plan
@@ -1998,6 +2020,7 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
                 reply.chat.context_compacting = false;
                 reply.chat.context_summary = ready.summary;
                 reply.chat.context_usage = Some(ready.usage);
+                reply.output_tokens = Some(ready.output_tokens);
                 if app.session_id == reply.session_id {
                     app.chat.context_compacting = false;
                     app.chat.context_usage = Some(ready.usage);
@@ -3133,7 +3156,7 @@ mod tests {
         archive_current(&mut app);
         let saved = sessions::load_sessions().pop().unwrap();
         assert!(saved.retryable);
-        assert!(!saved.output_limited);
+        assert_eq!(saved.output_limited, None);
     }
 
     #[test]
@@ -3141,6 +3164,7 @@ mod tests {
         let _data = TempDataDir::set();
         let mut app = blank_app();
         let (turn, _) = test_reply(&mut app, "limit");
+        app.replies.get_mut(&turn).unwrap().output_tokens = Some(256);
         reply_text(
             &mut app,
             CHAT_ERROR,
@@ -3149,7 +3173,26 @@ mod tests {
         );
         let saved = sessions::load_sessions().pop().unwrap();
         assert!(saved.retryable);
-        assert!(saved.output_limited);
+        assert_eq!(saved.output_limited, Some(256));
+    }
+
+    #[test]
+    fn output_limit_stop_restores_legacy_retry_state() {
+        let _data = TempDataDir::set();
+        let mut app = blank_app();
+        let legacy = serde_json::json!({
+            "id": "limit",
+            "messages": [{"role": "user", "text": "question limit"}],
+            "retryable": true,
+            "output_limited": true,
+            "error": connector::chat::OUTPUT_LIMIT_MSG,
+        });
+        std::fs::write(sessions::sessions_path().unwrap(), format!("[{legacy}]")).unwrap();
+        app.sessions = sessions::load_sessions();
+        handle_webmsg(&mut app, webmsg(r#"{"type":"open_session","id":"limit"}"#));
+        assert_eq!(app.chat.history[0].1, "question limit");
+        assert!(app.chat.retryable);
+        assert_eq!(app.chat.output_limited, Some(0));
     }
 
     #[test]
@@ -3173,6 +3216,7 @@ mod tests {
                 turn,
                 summary: Some(summary.clone()),
                 usage: (400, 4_096, true),
+                output_tokens: 512,
             }));
             handle_chat_msg(app, WPARAM(CHAT_CONTEXT_READY), LPARAM(ready as isize));
         };
@@ -3218,6 +3262,7 @@ mod tests {
         .unwrap();
         let server = std::thread::spawn(move || {
             let mut summaries = 0;
+            let mut streamed = false;
             loop {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
@@ -3258,15 +3303,22 @@ mod tests {
                         .unwrap()
                         .contains("Remember Cedar."));
                     assert_eq!(messages.last().unwrap()["content"], "What did we decide?");
-                    ("data: {\"choices\":[{\"delta\":{\"content\":\"Project Cedar.\"}}]}\n\ndata: [DONE]\n\n".to_owned(), "text/event-stream", false)
+                    let (allowance, event) = if streamed {
+                        (512, "data: {\"choices\":[{\"delta\":{\"content\":\"Project Cedar.\"}}]}\n\ndata: [DONE]\n\n")
+                    } else {
+                        (256, "data: {\"choices\":[{\"delta\":{\"content\":\"Project\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+                    };
+                    assert_eq!(request["max_tokens"], allowance);
+                    streamed = true;
+                    (event.to_owned(), "text/event-stream", false)
                 } else {
                     let payload: Value =
                         serde_json::from_str(request["messages"][1]["content"].as_str().unwrap())
                             .unwrap();
                     let titled = payload.get("transcript").is_none();
                     if !titled {
-                        if summaries > 0 {
-                            assert_eq!(payload["previous_summary"], "Remember Cedar.");
+                        if let Some(previous) = payload["previous_summary"].as_str() {
+                            assert_eq!(previous, "Remember Cedar.");
                         }
                         summaries += 1;
                     }
@@ -3308,7 +3360,7 @@ mod tests {
         };
         let mut app = blank_app();
         app.hwnd = hwnd;
-        app.chat.tokens = Some(connection);
+        app.chat.tokens = Some(connection.clone());
         app.chat
             .push_history(state::Role::User, "Remember our choice.".into());
         app.chat.push_history(
@@ -3317,18 +3369,38 @@ mod tests {
         );
         submit_chat(&mut app, "What did we decide?");
         let mut compaction_visible = false;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while app.session_title.is_empty() && app.chat.error.is_none() && Instant::now() < deadline
-        {
-            let mut msg = MSG::default();
-            if unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_CHAT, WM_CHAT, PM_REMOVE).as_bool() }
+        let mut pump_reply = |app: &mut state::App| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.session_title.is_empty()
+                && app.chat.error.is_none()
+                && Instant::now() < deadline
             {
-                handle_chat_msg(&mut app, msg.wParam, msg.lParam);
-                compaction_visible |= app.chat.context_compacting;
-            } else {
-                std::thread::sleep(Duration::from_millis(5));
+                let mut msg = MSG::default();
+                if unsafe {
+                    PeekMessageW(&mut msg, Some(hwnd), WM_CHAT, WM_CHAT, PM_REMOVE).as_bool()
+                } {
+                    handle_chat_msg(app, msg.wParam, msg.lParam);
+                    compaction_visible |= app.chat.context_compacting;
+                } else {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
-        }
+        };
+        pump_reply(&mut app);
+        assert_eq!(app.chat.output_limited, Some(256));
+        let session_id = app.session_id;
+        let mut app = blank_app();
+        app.hwnd = hwnd;
+        app.chat.tokens = Some(connection);
+        app.sessions = sessions::load_sessions();
+        handle_webmsg(
+            &mut app,
+            webmsg(&json!({"type":"open_session","id":session_id}).to_string()),
+        );
+        assert_eq!(app.chat.context_usage, None);
+        assert!(app.chat.retryable);
+        handle_webmsg(&mut app, webmsg(r#"{"type":"retry_chat"}"#));
+        pump_reply(&mut app);
         unsafe { DestroyWindow(hwnd).unwrap() };
 
         assert_eq!(app.chat.error, None);

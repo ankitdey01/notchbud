@@ -76,10 +76,8 @@ pub fn fetch_title(
     let raw = fetch_completion(
         &completion_agent(),
         connection,
-        model,
         session_id,
-        messages,
-        512,
+        completion_body(connection, model, messages, 512),
     )
     .ok()?;
     // First line only, strip wrapping quotes, clamp to five words and 60 chars.
@@ -111,15 +109,34 @@ pub fn fetch_summary(
     messages: &[Msg],
     max_completion_tokens: usize,
 ) -> Result<String, String> {
+    fetch_completion(
+        &chat_agent(),
+        connection,
+        session_id,
+        summary_body(
+            connection,
+            model,
+            prior_summary,
+            messages,
+            max_completion_tokens,
+        ),
+    )
+}
+
+fn summary_body(
+    connection: &ApiKey,
+    model: &str,
+    prior_summary: Option<&str>,
+    messages: &[Msg],
+    max_completion_tokens: usize,
+) -> Value {
     let transcript: Vec<Value> = messages
         .iter()
         .map(|message| json!({"role": message.role.as_str(), "content": message.text}))
         .collect();
-    fetch_completion(
-        &chat_agent(),
+    let mut body = completion_body(
         connection,
         model,
-        session_id,
         vec![
             json!({"role": "system", "content": summary_system_message(max_completion_tokens)}),
             json!({"role": "user", "content": json!({
@@ -128,19 +145,20 @@ pub fn fetch_summary(
             }).to_string()}),
         ],
         max_completion_tokens,
-    )
+    );
+    if !connection.is_custom() && is_gpt_oss(model) {
+        // Reserve more of the shared completion allowance for the summary.
+        body["reasoning_effort"] = json!("low");
+    }
+    body
 }
 
 fn fetch_completion(
     agent: &Agent,
     connection: &ApiKey,
-    model: &str,
     session_id: &str,
-    messages: Vec<Value>,
-    max_completion_tokens: usize,
+    body: Value,
 ) -> Result<String, String> {
-    let mut body = json!({"model": model, "messages": messages, "stream": false});
-    body[completion_limit_field(connection, model)] = json!(max_completion_tokens);
     let response = send_chat_request(
         connection,
         completion_request(agent, connection, "application/json", session_id),
@@ -163,6 +181,17 @@ fn fetch_completion(
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
         .ok_or_else(invalid_reply)
+}
+
+fn completion_body(
+    connection: &ApiKey,
+    model: &str,
+    messages: Vec<Value>,
+    max_completion_tokens: usize,
+) -> Value {
+    let mut body = json!({"model": model, "messages": messages, "stream": false});
+    body[completion_limit_field(connection, model)] = json!(max_completion_tokens);
+    body
 }
 
 fn completion_text(text: &str) -> Option<&str> {
@@ -227,12 +256,7 @@ fn chat_agent() -> Agent {
         .build()
 }
 
-/// Models with Groq's hosted web search (built-in `browser_search` tool,
-/// https://console.groq.com/docs/tool-use/built-in-tools/browser-search).
-/// The whole agentic loop runs server-side: the model searches when the
-/// question needs current/external facts, then the final answer streams
-/// back like a plain turn. Anything else chats exactly as before.
-fn supports_browser_search(model: &str) -> bool {
+fn is_gpt_oss(model: &str) -> bool {
     matches!(model.trim(), "openai/gpt-oss-20b" | "openai/gpt-oss-120b")
 }
 
@@ -292,7 +316,8 @@ pub fn chat_body_for_provider(
         "messages": messages,
         "stream": true,
     });
-    if groq && supports_browser_search(model) {
+    // Groq hosts browser search for GPT-OSS and streams back the final answer.
+    if groq && is_gpt_oss(model) {
         body["tools"] = json!([{"type": "browser_search"}]);
         body["tool_choice"] = json!("auto");
     }
@@ -739,6 +764,28 @@ mod tests {
             completion_limit_field(&azure, "prod-deploy"),
             "max_completion_tokens"
         );
+    }
+
+    #[test]
+    fn only_groq_gpt_oss_summaries_lower_reasoning_effort() {
+        let groq = ApiKey::new("gsk_test1234567890abcdef").unwrap();
+        let model = "openai/gpt-oss-20b";
+        let custom = ApiKey::custom("http://localhost:11434/v1", "", model).unwrap();
+        let body = summary_body(&groq, model, None, &[], 359);
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["max_completion_tokens"], 359);
+        assert!(summary_body(&groq, "llama", None, &[], 359)
+            .get("reasoning_effort")
+            .is_none());
+        assert!(summary_body(&custom, model, None, &[], 359)
+            .get("reasoning_effort")
+            .is_none());
+        assert!(chat_body_for_provider(model, &[], None, None, true)
+            .get("reasoning_effort")
+            .is_none());
+        assert!(completion_body(&groq, model, Vec::new(), 512)
+            .get("reasoning_effort")
+            .is_none());
     }
 
     #[test]

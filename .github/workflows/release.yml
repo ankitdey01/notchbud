@@ -10,29 +10,54 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - name: Tag must match Cargo.toml
         shell: pwsh
         run: |
           $cargoVer = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"' | ForEach-Object { $_.Matches.Groups[1].Value } | Select-Object -First 1)
-          $tagVer = "${{ github.ref_name }}".TrimStart("v")
-          if ($tagVer -ne $cargoVer) { Write-Error "Tag v$tagVer does not match Cargo.toml $cargoVer"; exit 1 }
+          if ($env:GITHUB_REF_NAME -cne "v$cargoVer") { throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml $cargoVer" }
 
-      - run: cargo test
+      - run: cargo test --locked --target x86_64-pc-windows-msvc
 
-      - run: cargo build --release
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Build and validate Microsoft Store MSIX
+        id: store
+        shell: pwsh
+        run: |
+          ./installer/msix/build.ps1 -Store
+          $identity = Import-PowerShellDataFile installer/msix/StoreIdentity.psd1
+          "version=$([version]$identity.Version)" >> $env:GITHUB_OUTPUT
 
       - name: Sync installer version + build setup
         shell: pwsh
         run: |
           $cargoVer = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"' | ForEach-Object { $_.Matches.Groups[1].Value } | Select-Object -First 1)
           (Get-Content installer/notchbud.iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$cargoVer`"" | Set-Content installer/notchbud.iss
-          choco install innosetup -y --no-progress
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/notchbud.iss
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/notchbud.exe target/release/notchbud.exe
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed: $LASTEXITCODE" }
+          }
+          & $compiler installer/notchbud.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed: $LASTEXITCODE" }
 
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            Download the setup EXE to install Notchbud, or use `notchbud.exe` as a portable build.
+
+            The unsigned x64 MSIX (`${{ steps.store.outputs.version }}`) is for Microsoft Partner Center upload. Microsoft signs the package after certification.
+
+            See the [changelog](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md) for release details.
           files: |
             target/release/notchbud.exe
             installer/Output/*.exe
+            target/msix-store/Notchbud.Store_${{ steps.store.outputs.version }}_x64.msix
+            target/msix-store/Notchbud.Store_${{ steps.store.outputs.version }}_x64.msix.sha256

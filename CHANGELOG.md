@@ -6,6 +6,29 @@ Release notes with downloads live at <https://notchbud.vercel.app/releases>.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.8] - 2026-12-10
+
+### Added
+- Model-specific context budgets and automatic summaries of older messages,
+  while keeping the full original transcript in saved chats.
+- Topic-based session titles for custom and local providers as well as Groq.
+- Automated Store-uploadable x64 MSIX builds alongside the GitHub installer
+  release, using the existing Store identity and package version `1.0.1.0`.
+
+### Fixed
+- Incomplete replies remain recoverable, including interrupted sessions and
+  replies that reach the model's output limit.
+- Groq GPT-OSS summaries use low reasoning effort so reasoning does not consume
+  the entire allowance in the reproduced compaction case.
+- Provider model discovery, completion limits, and auxiliary session headers.
+- Removed the blank strip above chat history and kept streaming updates light
+  enough for long conversations.
+
+### Changed
+- The Send button becomes Stop during generation. Context progress uses plain
+  language without a technical token counter.
+- Native local-model discovery does not send the configured API bearer key.
+
 ## [0.1.7] - 2026-11-26
 
 ### Added
@@ -61,6 +84,7 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Screenshot questions about anything visible on your screen.
 - Sealed key storage, a per-user installer, and release builds from CI.
 
+[0.1.8]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.8
 [0.1.7]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.7
 [0.1.6]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.6
 [0.1.5]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.5
