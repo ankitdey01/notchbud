@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::connector::chat::Role;
+use crate::connector::context::ContextSummary;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredTurn {
@@ -23,6 +24,12 @@ pub struct Session {
     pub updated_ms: u64,
     #[serde(default)]
     pub messages: Vec<StoredTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_summary: Option<ContextSummary>,
+    #[serde(default)]
+    pub retryable: bool,
+    #[serde(default)]
+    pub output_limited: bool,
     #[serde(default)]
     pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,7 +47,7 @@ impl Session {
         truncate(t, 80)
     }
 
-    /// Display title: the Groq title once set, else a snippet of the first
+    /// Display title: the generated title once set, else a snippet of the first
     /// user turn, else "New chat".
     pub fn display_title(&self) -> String {
         let t = self.title.trim();
@@ -183,7 +190,27 @@ mod tests {
         assert_eq!(v[0].title, "");
         assert_eq!(v[0].display_title(), "New chat");
         assert!(!v[0].unread);
+        assert!(!v[0].retryable);
+        assert!(v[0].context_summary.is_none());
         assert!(v[0].error.is_none());
+    }
+
+    #[test]
+    fn checkpoint_round_trips_alongside_the_full_transcript() {
+        let history = (0..24)
+            .map(|i| (Role::User, format!("Message {i}"), None))
+            .collect::<Vec<_>>();
+        let mut session = snapshot("chat", "Topic", &history);
+        let summary = ContextSummary {
+            through: 20,
+            text: "Earlier decisions".into(),
+        };
+        session.context_summary = Some(summary.clone());
+        let stored = serde_json::to_string(&session).unwrap();
+        let restored: Session = serde_json::from_str(&stored).unwrap();
+        assert_eq!(restored.messages.len(), 24);
+        assert_eq!(restored.messages[0].text, "Message 0");
+        assert_eq!(restored.context_summary, Some(summary));
     }
 
     #[test]

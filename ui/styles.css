@@ -488,15 +488,12 @@ body {
     margin-bottom: -4px;
 }
 
-/* Chat owns its own layout (back row on top, history flexes, ask box
-   pins to the bottom). No topbar here: prompt, chats, back only. */
+/* Chat owns its own layout: history flexes and the ask box pins to the bottom. */
 #screen-chat> :first-child {
     margin-top: 0;
 }
 
-/* Back row floats over the feed: an in-flow row here is a black strip
-   off a ~3-line history. The feed starts below it (padding-top) and the
-   button carries its own backdrop so text never shows through. */
+/* Back and Retry sit beside the history so the feed can use the full height. */
 #screen-chat {
     position: relative;
 }
@@ -505,9 +502,39 @@ body {
     position: absolute;
     top: 0;
     left: 0;
+    right: 0;
     z-index: 2;
     display: flex;
-    justify-content: flex-start;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+}
+
+.chatnav button {
+    pointer-events: auto;
+}
+
+.chat-retry,
+.chat-retry.btn-ghost:hover {
+    margin-left: auto;
+    flex-shrink: 0;
+    background: #1c1c1e;
+}
+
+#chat-status {
+    margin: 0;
+    padding: 0 12px;
+    max-height: 2.8em;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.turn-context {
+    align-self: flex-start;
+    color: #bcbcc4;
+    font-size: 13.5px;
+    line-height: 1.4;
 }
 
 .back-button {
@@ -521,7 +548,11 @@ body {
 }
 
 #screen-chat .history {
-    padding-top: 30px;
+    padding-left: 34px;
+}
+
+#screen-chat:has(.chat-retry:not([hidden])) .history {
+    padding-right: 60px;
 }
 
 #screen-chat> :last-child {
@@ -713,11 +744,13 @@ body {
     white-space: nowrap;
 }
 
-/* send buttons are .btn .btn-primary .btn-icon-sm .btn-circle (blue when
-   ready); empty or streaming rides disabled in flat gray. All four sends
-   are up arrows now, so no optical nudge — the arrow stays centered. */
 .send {
     flex: none;
+}
+
+.send:not(.is-stopping) .stop-icon,
+.send.is-stopping .send-arrow {
+    display: none;
 }
 
 .send:disabled {

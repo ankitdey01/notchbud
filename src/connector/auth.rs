@@ -185,6 +185,7 @@ fn body_json(resp: ureq::Response) -> Value {
 pub struct ModelInfo {
     pub slug: String,
     pub display_name: String,
+    pub context_window: Option<usize>,
 }
 
 fn list_models_at(url: &str, api_key: &str, provider: &str) -> Result<Vec<ModelInfo>, String> {
@@ -227,6 +228,7 @@ fn list_models_at(url: &str, api_key: &str, provider: &str) -> Result<Vec<ModelI
         out.push(ModelInfo {
             slug: slug.to_owned(),
             display_name: slug.to_owned(),
+            context_window: model_context(item),
         });
     }
     Ok(out)
@@ -235,6 +237,172 @@ fn list_models_at(url: &str, api_key: &str, provider: &str) -> Result<Vec<ModelI
 /// Groq's catalog retains its existing automatic model-selection behavior.
 pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
     list_models_at(GROQ_MODELS_URL, api_key, "Groq")
+}
+
+#[derive(Clone, Copy)]
+pub struct ModelContext {
+    pub window: usize,
+    pub estimated: bool,
+}
+
+fn valid_window(tokens: usize) -> Option<usize> {
+    (1..=32 * 1024 * 1024).contains(&tokens).then_some(tokens)
+}
+
+fn model_context(model: &Value) -> Option<usize> {
+    let nested = model["limit"]["context"].as_u64();
+    [
+        "context_window",
+        "context_length",
+        "max_model_len",
+        "max_context_length",
+    ]
+    .into_iter()
+    .filter_map(|field| model[field].as_u64())
+    .chain(nested)
+    .filter_map(|value| usize::try_from(value).ok().and_then(valid_window))
+    .min()
+}
+
+/// Ollama's OpenAI-compatible request reloads a differently-sized model at
+/// the server default, so a native request's larger `/api/ps` allocation is
+/// not guaranteed to survive the app's turn.
+const OLLAMA_DEFAULT_CONTEXT: usize = 4_096;
+
+fn ollama_running_context(response: &Value, model: &str) -> Option<usize> {
+    let match_id = |id: &str| {
+        id.strip_suffix(":latest").unwrap_or(id) == model.strip_suffix(":latest").unwrap_or(model)
+    };
+    response["models"]
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            ["name", "model"]
+                .iter()
+                .filter_map(|field| entry[field].as_str())
+                .any(match_id)
+        })
+        .and_then(model_context)
+        .map(|context| context.min(OLLAMA_DEFAULT_CONTEXT))
+}
+
+fn ollama_configured_context(response: &Value) -> Option<usize> {
+    let configured = response["parameters"]
+        .as_str()?
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next()? == "num_ctx" {
+                valid_window(parts.next()?.parse().ok()?)
+            } else {
+                None
+            }
+        })?;
+    // Architecture metadata is a ceiling, not the context allocated by the server.
+    let ceiling = response["model_info"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.ends_with(".context_length"))
+        .filter_map(|(_, value)| valid_window(usize::try_from(value.as_u64()?).ok()?))
+        .max();
+    Some(ceiling.map_or(configured, |ceiling| ceiling.min(configured)))
+}
+
+/// Called on a worker. Cache briefly so a running Ollama context can replace an
+/// estimate after the first chat and server configuration changes take effect.
+pub fn resolve_context_window(connection: &ApiKey, model: &str) -> ModelContext {
+    use std::collections::{hash_map::DefaultHasher, HashMap};
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static CACHE: OnceLock<Mutex<HashMap<u64, (Instant, ModelContext)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let mut hasher = DefaultHasher::new();
+    (connection.base_url(), &connection.key, model).hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some((when, result)) = cache.lock().ok().and_then(|cache| cache.get(&key).copied()) {
+        if when.elapsed() < Duration::from_secs(if result.estimated { 5 } else { 60 }) {
+            return result;
+        }
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(3))
+        .user_agent(USER_AGENT)
+        .redirects(0)
+        .build();
+    let request = |method, url: &str, auth: bool| {
+        let mut req = agent.request(method, url).set("accept", "application/json");
+        if auth && !connection.key.is_empty() {
+            req = req.set("authorization", &format!("Bearer {}", connection.key));
+        }
+        req
+    };
+    let ollama = connection
+        .custom_base_url()
+        .and_then(|url| url.strip_suffix("/v1"))
+        .and_then(|root| {
+            // Probe native routes only for local connections using the /v1 root.
+            let local = match url::Url::parse(root).ok()?.host()? {
+                url::Host::Domain(host) => host.eq_ignore_ascii_case("localhost"),
+                url::Host::Ipv4(ip) => ip.is_loopback(),
+                url::Host::Ipv6(ip) => ip.is_loopback(),
+            };
+            local.then_some(root)
+        })
+        .and_then(|root| {
+            // Native probes stay unauthenticated: `/api` may route to a
+            // different local backend than the configured `/v1` API, and
+            // Ollama itself serves these routes without a key.
+            let configured = request("POST", &format!("{root}/api/show"), false)
+                .set("content-type", "application/json")
+                .send_string(&serde_json::json!({ "model": model }).to_string())
+                .ok()
+                .map(body_json)
+                .as_ref()
+                .and_then(ollama_configured_context);
+            configured.or_else(|| {
+                request("GET", &format!("{root}/api/ps"), false)
+                    .call()
+                    .ok()
+                    .map(body_json)
+                    .as_ref()
+                    .and_then(|body| ollama_running_context(body, model))
+            })
+        });
+    let discovered = ollama.or_else(|| {
+        let body = body_json(request("GET", &connection.models_url(), true).call().ok()?);
+        let item = body["data"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(model))?;
+        model_context(item)
+    });
+    let known_groq_window = (!connection.is_custom())
+        .then(|| match model {
+            "openai/gpt-oss-20b" | "openai/gpt-oss-120b" => Some(131_072),
+            SCREENSHOT_MODEL => Some(131_042),
+            _ => None,
+        })
+        .flatten();
+    let known_window = discovered.or(known_groq_window);
+    let result = ModelContext {
+        window: known_window.unwrap_or(2_048),
+        estimated: known_window.is_none(),
+    };
+    if let Ok(mut cache) = cache.lock() {
+        if cache.len() >= 64 {
+            cache.retain(|_, (when, _)| when.elapsed() < Duration::from_secs(60));
+            if cache.len() >= 64 {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), result));
+    }
+    result
 }
 
 /// Check the custom endpoint before advancing from key entry. The catalog
@@ -437,6 +605,43 @@ pub fn delete_api_key() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_context_uses_allocation_or_configured_value() {
+        let loaded = serde_json::json!({"models":[
+            {"name":"other:latest","context_length":8192},
+            {"model":"chat:latest","context_length":4096}
+        ]});
+        assert_eq!(ollama_running_context(&loaded, "chat"), Some(4096));
+        assert_eq!(ollama_running_context(&loaded, "chat:custom"), None);
+
+        // A native request can load 32768; the app's OpenAI request would
+        // reload at the server default, so the larger allocation is capped.
+        let native = serde_json::json!({"models":[
+            {"model":"chat:latest","context_length":32768}
+        ]});
+        assert_eq!(ollama_running_context(&native, "chat"), Some(4096));
+
+        let mut show = serde_json::json!({"model_info":{"llama.context_length":131072}});
+        assert_eq!(ollama_configured_context(&show), None);
+        show["parameters"] = serde_json::json!("temperature 0.7\nnum_ctx 16384");
+        assert_eq!(ollama_configured_context(&show), Some(16384));
+    }
+
+    #[test]
+    fn model_context_reads_nested_limit_context() {
+        assert_eq!(
+            model_context(&serde_json::json!({"limit": {"context": 32768}})),
+            Some(32768)
+        );
+        assert_eq!(
+            model_context(&serde_json::json!({
+                "context_length": 4096,
+                "limit": {"context": 32768},
+            })),
+            Some(4096)
+        );
+    }
 
     #[test]
     fn key_format_gates_typos() {

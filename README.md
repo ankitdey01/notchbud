@@ -137,6 +137,13 @@ Groq and hosted custom providers need an internet connection. A model server run
 </details>
 
 <details>
+<summary><b>What happens when a chat grows?</b></summary>
+
+Saved chats keep the full text transcript on your PC. Notchbud budgets requests for the active model using provider metadata when available and a conservative estimate otherwise. As a chat approaches that budget, the active provider summarizes older messages and the chat continues with that summary and the recent messages. If compaction fails, your transcript stays available and you can retry.
+
+</details>
+
+<details>
 <summary><b>How do I sign out or wipe my data?</b></summary>
 
 Pick Disconnect in the tray menu (or Settings → Sign out) to sign out. If you uninstall, the uninstaller asks whether to delete your sign-in data too.

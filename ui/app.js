@@ -58,6 +58,15 @@
   const chatStatus = el("chat-status");
   const history = el("history");
   const chatBack = el("chat-back");
+  const chatRetry = document.createElement("button");
+  chatRetry.type = "button";
+  chatRetry.className = "chat-retry btn btn-ghost btn-sm btn-pill";
+  chatRetry.textContent = "Retry";
+  chatRetry.hidden = true;
+  chatRetry.addEventListener("click", retryChat);
+  chatBack.parentElement.append(chatRetry);
+  history.after(chatStatus);
+  chatStatus.setAttribute("aria-live", "polite");
   const chatInput = el("chat-input");
   const homeSend = el("home-send");
   const chatSend = el("chat-send");
@@ -132,17 +141,16 @@
     { input: homeInput, send: homeSend, cam: homeCam, shot: homeShot, img: homeShotImg, skel: homeShotSkel, shotX: homeShotX },
     { input: chatInput, send: chatSend, cam: chatCam, shot: chatShot, img: chatShotImg, skel: chatShotSkel, shotX: chatShotX },
   ];
-  // Send buttons ride disabled (gray) until there is text to send, and
-  // while Rust streams a reply. Blue = ready, gray = nothing to send.
   let isStreaming = false;
-  // A submit posted but not yet acknowledged by Rust (no render with
-  // streaming/error yet): block a second submit so its draft isn't cleared
-  // and lost to Rust's streaming guard. Cleared on the next render.
+  // Block duplicate requests until Rust acknowledges the action with a render.
   let awaitingAck = false;
   function refreshSend() {
     for (const p of PROMPTS) {
-      if (p.send) p.send.disabled = isStreaming || awaitingAck || !(p.input && p.input.value.trim());
+      p.send.disabled = awaitingAck || (!isStreaming && !p.input.value.trim());
+      p.send.classList.toggle("is-stopping", isStreaming);
+      p.send.setAttribute("aria-label", isStreaming ? "Stop response" : "Send");
     }
+    chatRetry.disabled = awaitingAck;
   }
   // Local provider steps retain their drafts across native state pushes.
   let keyEntering = false;
@@ -532,39 +540,78 @@
     if (homeAsk) homeAsk.hidden = needsName;
   }
 
-  function renderChat(s) {
-    setStatus(chatStatus, s.status);
-    history.innerHTML = "";
-    for (const t of (s.history || [])) {
-      // A sent screenshot sits right above its bubble.
-      const img = (t.image && String(t.image).trim()) || "";
-      if (img) {
-        const shot = document.createElement("img");
-        shot.className = "turn-shot";
-        shot.src = img;
-        shot.alt = "Sent screenshot";
-        history.appendChild(shot);
-      }
-      const d = document.createElement("div");
-      d.className = t.role === "user" ? "turn-user" : "turn-assistant";
-      d.textContent = t.text;
-      history.appendChild(d);
+  let historySignature = "";
+  let streamNode = null;
+
+  function turnsSignature(turns) {
+    let out = "";
+    for (const t of turns) {
+      out += `${t.role}\u0000${t.image || ""}\u0000${t.text}\u0001`;
     }
-    if (s.streaming || s.stream) {
-      const txt = s.stream && s.stream.length ? s.stream : "";
-      const d = document.createElement("div");
-      if (!txt && s.streaming) {
-        // No reply yet: shimmer text, no bubble. The bubble appears with
-        // the first arriving text below.
-        d.className = "turn-thinking";
-        d.textContent = "Thinking";
+    return out;
+  }
+
+  // The stream node lives after the finished turns; renderChat rebuilds the
+  // turn list only when it changed, so a streamed token updates one node.
+  function renderStream(s) {
+    const txt = (s.stream && String(s.stream)) || "";
+    if (!s.streaming && !txt) {
+      if (streamNode) { streamNode.remove(); streamNode = null; }
+      return;
+    }
+    if (!streamNode) {
+      streamNode = document.createElement("div");
+      history.appendChild(streamNode);
+    }
+    if (!txt && s.streaming) {
+      if (s.contextCompacting || !s.contextUsage) {
+        streamNode.className = "turn-context";
+        streamNode.setAttribute("role", "progressbar");
+        streamNode.textContent = s.contextCompacting ? "Remembering earlier messages…" : "Getting ready…";
+        streamNode.setAttribute("aria-label", streamNode.textContent);
       } else {
-        d.className = "turn-stream";
-        d.textContent = txt;
+        streamNode.className = "turn-thinking";
+        streamNode.removeAttribute("role");
+        streamNode.removeAttribute("aria-label");
+        streamNode.textContent = "Thinking";
       }
-      history.appendChild(d);
+    } else {
+      streamNode.className = "turn-stream";
+      streamNode.removeAttribute("role");
+      streamNode.removeAttribute("aria-label");
+      streamNode.textContent = txt;
     }
     history.scrollTop = history.scrollHeight;
+  }
+
+  function renderChat(s, streamOnly) {
+    if (chatStatus.textContent !== (s.status || "")) setStatus(chatStatus, s.status);
+    const turns = s.history || [];
+    chatRetry.hidden = s.streaming || !s.retryable;
+    if (!streamOnly) {
+      const signature = turnsSignature(turns);
+      if (signature !== historySignature) {
+        historySignature = signature;
+        history.innerHTML = "";
+        streamNode = null;
+        for (const t of turns) {
+          // A sent screenshot sits right above its bubble.
+          const img = (t.image && String(t.image).trim()) || "";
+          if (img) {
+            const shot = document.createElement("img");
+            shot.className = "turn-shot";
+            shot.src = img;
+            shot.alt = "Sent screenshot";
+            history.appendChild(shot);
+          }
+          const d = document.createElement("div");
+          d.className = t.role === "user" ? "turn-user" : "turn-assistant";
+          d.textContent = t.text;
+          history.appendChild(d);
+        }
+      }
+    }
+    renderStream(s);
   }
 
   // Trash icon (Pikaicons delete-dustbin-01, stroke) for the per-row
@@ -651,6 +698,17 @@
     isStreaming = !!s.streaming;
     awaitingAck = false;
     renderShot(s);
+    refreshSend();
+  }
+
+  // Rust hook -> web: delta-only stream update. Merges into the last full
+  // state, so history is not resent or rebuilt for every token.
+  function updateStream(s) {
+    if (!s) return;
+    latestState.stream = (s.stream && String(s.stream)) || "";
+    latestState.streaming = !!s.streaming;
+    isStreaming = latestState.streaming;
+    if (lastScreen === "chat" && Array.isArray(latestState.history)) renderChat(latestState, true);
     refreshSend();
   }
 
@@ -859,9 +917,17 @@
     const input = activeInput();
     if (input === homeName) { submitHomeName(); return; }
     if (input && lastScreen !== "signin") {
-      if (isStreaming || awaitingAck) return;
       const t = input.value;
-      if (!t.trim()) { refreshSend(); return; }
+      if (!t.trim()) {
+        // Blank chat prompt: the send button is the Stop control while a
+        // reply streams, otherwise it retries a stopped one.
+        if (lastScreen === "chat") {
+          if (isStreaming) stopChat(input);
+          else retryChat();
+        }
+        return;
+      }
+      if (isStreaming || awaitingAck) return;
       awaitingAck = true;
       input.value = "";
       refreshSend();
@@ -869,6 +935,22 @@
     } else if (lastScreen === "signin") {
       submitKey();
     }
+  }
+
+  function stopChat(input) {
+    if (awaitingAck) return;
+    awaitingAck = true;
+    refreshSend();
+    post({ type: "stop_chat" });
+    if (input) input.focus();
+  }
+
+  function retryChat() {
+    if (chatRetry.hidden || awaitingAck) return;
+    awaitingAck = true;
+    refreshSend();
+    post({ type: "retry_chat" });
+    chatInput.focus();
   }
 
   // Both prompts wire through the one PROMPTS table above — a shared
@@ -881,7 +963,13 @@
         if (e.key === "Escape") { p.input.value = ""; refreshSend(); }
       });
     }
-    if (p.send) p.send.addEventListener("click", () => submitInput());
+    p.send.addEventListener("click", () => {
+      if (!isStreaming) {
+        submitInput();
+        return;
+      }
+      stopChat(p.input);
+    });
     if (p.cam) p.cam.addEventListener("click", () => {
       // Show the skeleton now; renderShot swaps in the image (or hides
       // everything) on the very next push.
@@ -1062,5 +1150,5 @@
     document.body.style.opacity = "1";
   }
 
-  window.notchbud = { render, key, shortcut, fadeOut, fadeIn };
+  window.notchbud = { render, updateStream, key, shortcut, fadeOut, fadeIn };
 })();

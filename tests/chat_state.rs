@@ -8,17 +8,15 @@ use notchbud::connector::chat::Role;
 use notchbud::state::{client_pt, Chat};
 use windows::Win32::Foundation::LPARAM;
 
-// --- history cap: newest 8 turns survive ---
-
 #[test]
-fn push_history_caps_at_eight() {
+fn push_history_preserves_older_turns() {
     let mut c = Chat::new();
     for i in 0..10 {
         c.push_history(Role::User, format!("m{i}"));
     }
-    assert_eq!(c.history.len(), 8, "HISTORY_MAX must hold");
-    assert_eq!(c.history[0].1, "m2", "oldest two turns evicted");
-    assert_eq!(c.history[7].1, "m9");
+    assert_eq!(c.history.len(), 10);
+    assert_eq!(c.history[0].1, "m0");
+    assert_eq!(c.history[9].1, "m9");
 }
 
 #[test]

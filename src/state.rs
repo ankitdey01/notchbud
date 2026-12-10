@@ -206,9 +206,6 @@ pub fn scale_swell() -> [f32; 2] {
 
 pub use crate::connector::chat::{Msg, Role, StreamEvent};
 
-/// History cap: 4 turns back is all that shows and all the slot needs.
-const HISTORY_MAX: usize = 8;
-
 /// Which island section owns the frame. Every visual state maps to exactly
 /// one of these — no overlaps, no bare fallbacks:
 /// * SignIn — not connected: status + the sign-in pill.
@@ -288,6 +285,13 @@ pub struct Chat {
     pub stream: String,
     /// Finished turns, oldest first.
     pub history: Vec<(Role, String, Option<String>)>,
+    pub context_summary: Option<crate::connector::context::ContextSummary>,
+    pub context_compacting: bool,
+    pub context_usage: Option<(usize, usize, bool)>,
+    pub retryable: bool,
+    /// The last attempt stopped at the model's output allowance, so its
+    /// retry asks for a larger reply instead of repeating the same stop.
+    pub output_limited: bool,
     pub streaming: bool,
     /// Browser sign-in in progress (tray Connect clicked).
     pub signing_in: bool,
@@ -312,6 +316,11 @@ impl Chat {
             model: None,
             stream: String::new(),
             history: Vec::new(),
+            context_summary: None,
+            context_compacting: false,
+            context_usage: None,
+            retryable: false,
+            output_limited: false,
             streaming: false,
             signing_in: false,
             notice: None,
@@ -337,9 +346,6 @@ impl Chat {
     /// bubble (see renderChat). The full-size image is never stored —
     /// history keeps the cheap thumb only.
     pub fn push_history_image(&mut self, role: Role, text: String, thumb: String) {
-        if self.history.len() >= HISTORY_MAX {
-            self.history.remove(0);
-        }
         let thumb = (!thumb.trim().is_empty()).then(|| thumb);
         self.history.push((role, text, thumb));
     }
@@ -400,6 +406,14 @@ impl Chat {
             "history": history,
             "stream": self.stream,
             "streaming": self.streaming,
+            "contextCompacting": self.context_compacting,
+            "contextCompacted": self.context_summary.is_some(),
+            "retryable": self.retryable,
+            "contextUsage": self.context_usage.map(|(used, window, estimated)| serde_json::json!({
+                "used": used,
+                "window": window,
+                "estimated": estimated,
+            })),
             "signingIn": self.signing_in,
             "connected": self.connected(),
             "provider": provider,
@@ -410,6 +424,15 @@ impl Chat {
             "customCatalogLoading": self.catalog_loading,
             "customCatalogChecked": self.catalog_checked,
             "customCatalogRejected": self.catalog_rejected,
+        })
+    }
+
+    /// Delta-only payload: a streamed token does not reserialize the whole
+    /// transcript. Full renders still carry `history` via [`ui_state`].
+    pub fn stream_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "stream": self.stream,
+            "streaming": self.streaming,
         })
     }
 }
@@ -622,6 +645,13 @@ impl App {
     /// `currentId` for the live session.
     pub fn page_state(&self) -> String {
         let mut v = self.chat.ui_state(&self.greeting());
+        if let Some(reply) = self
+            .replies
+            .values()
+            .find(|reply| reply.session_id == self.session_id)
+        {
+            v["contextCompacted"] = serde_json::json!(reply.chat.context_summary.is_some());
+        }
         v["screen"] = serde_json::json!(self.screen().as_str());
         v["overlay"] = serde_json::json!(self.overlay.as_str());
         v["page"] = serde_json::json!(self.page());

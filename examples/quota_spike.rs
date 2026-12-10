@@ -58,6 +58,8 @@ fn main() {
         "quota-spike",
         &history,
         None,
+        None,
+        1024,
         |ev| match ev {
             chat::StreamEvent::Delta(d) => {
                 print!("{d}");
