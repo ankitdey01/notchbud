@@ -39,6 +39,8 @@ export async function getLatestRelease(): Promise<{ tag: string; assetUrl: strin
   try {
     const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`, {
       headers: headers(),
+      // Hourly data cache so request-time callers don't burn the API quota.
+      next: { revalidate: 3600 },
     });
     if (!res.ok) return null;
     const data = await res.json();

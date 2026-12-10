@@ -1,11 +1,13 @@
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { getLatestRelease, RELEASES_URL } from "@/lib/github-release";
 
-// Statically served and revalidated hourly, so GitHub's API quota stays
-// near zero. Failures fall back to the releases page instead of erroring.
-export const revalidate = 3600;
-
 export async function GET() {
+  // Request-time, because Next 16 prerenders this handler at build time and
+  // ignores `revalidate` for route handlers — the baked redirect then points
+  // at whichever release was latest during the last deploy. The GitHub
+  // lookup itself is hourly-cached in getLatestRelease.
+  await connection();
   const latest = await getLatestRelease();
   redirect(latest?.assetUrl ?? RELEASES_URL);
 }
