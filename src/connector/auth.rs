@@ -2,6 +2,7 @@
 // Saved keys never enter the WebView; custom keys are optional for local servers.
 
 use serde_json::Value;
+use std::sync::LazyLock;
 use ureq::Agent;
 
 use windows::core::w;
@@ -101,6 +102,14 @@ impl ApiKey {
     }
 }
 
+fn is_loopback(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    }
+}
+
 fn normalize_base_url(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 2048 {
@@ -108,11 +117,7 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
     }
     let parsed = url::Url::parse(raw).map_err(|_| "Enter a valid base URL.".to_owned())?;
     let host = parsed.host().ok_or("The base URL needs a host.")?;
-    let loopback = match host {
-        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
-    };
+    let loopback = is_loopback(host);
     if (parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback))
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -161,9 +166,13 @@ impl std::fmt::Display for AuthError {
     }
 }
 
-fn agent_http_ok() -> Agent {
+static CATALOG: LazyLock<Agent> = LazyLock::new(|| metadata_agent(AUTH_TIMEOUT));
+static CONTEXT: LazyLock<Agent> =
+    LazyLock::new(|| metadata_agent(std::time::Duration::from_secs(3)));
+
+fn metadata_agent(timeout: std::time::Duration) -> Agent {
     ureq::AgentBuilder::new()
-        .timeout(AUTH_TIMEOUT)
+        .timeout(timeout)
         .user_agent(USER_AGENT)
         .redirects(0)
         .build()
@@ -189,8 +198,7 @@ pub struct ModelInfo {
 }
 
 fn list_models_at(url: &str, api_key: &str, provider: &str) -> Result<Vec<ModelInfo>, String> {
-    let agent = agent_http_ok();
-    let mut req = agent.get(url).set("accept", "application/json");
+    let mut req = CATALOG.get(url).set("accept", "application/json");
     if !api_key.trim().is_empty() {
         req = req.set("authorization", &format!("Bearer {}", api_key.trim()));
     }
@@ -329,13 +337,10 @@ pub fn resolve_context_window(connection: &ApiKey, model: &str) -> ModelContext 
         }
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(3))
-        .user_agent(USER_AGENT)
-        .redirects(0)
-        .build();
     let request = |method, url: &str, auth: bool| {
-        let mut req = agent.request(method, url).set("accept", "application/json");
+        let mut req = CONTEXT
+            .request(method, url)
+            .set("accept", "application/json");
         if auth && !connection.key.is_empty() {
             req = req.set("authorization", &format!("Bearer {}", connection.key));
         }
@@ -346,11 +351,7 @@ pub fn resolve_context_window(connection: &ApiKey, model: &str) -> ModelContext 
         .and_then(|url| url.strip_suffix("/v1"))
         .and_then(|root| {
             // Probe native routes only for local connections using the /v1 root.
-            let local = match url::Url::parse(root).ok()?.host()? {
-                url::Host::Domain(host) => host.eq_ignore_ascii_case("localhost"),
-                url::Host::Ipv4(ip) => ip.is_loopback(),
-                url::Host::Ipv6(ip) => ip.is_loopback(),
-            };
+            let local = is_loopback(url::Url::parse(root).ok()?.host()?);
             local.then_some(root)
         })
         .and_then(|root| {
@@ -382,7 +383,7 @@ pub fn resolve_context_window(connection: &ApiKey, model: &str) -> ModelContext 
         model_context(item)
     });
     let known_groq_window = (!connection.is_custom())
-        .then(|| match model {
+        .then_some(match model {
             "openai/gpt-oss-20b" | "openai/gpt-oss-120b" => Some(131_072),
             SCREENSHOT_MODEL => Some(131_042),
             _ => None,
@@ -566,10 +567,7 @@ pub fn save_api_key(api_key: &ApiKey) -> Result<(), String> {
     let plain = value.to_string();
     let blob = unsafe { dpapi(plain.as_bytes(), true) }?;
     let path = store_path().ok_or("no %APPDATA%")?;
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|_| "mkdir".to_owned())?;
-    let tmp = path.with_extension("bin.tmp");
-    std::fs::write(&tmp, &blob).map_err(|_| "write".to_owned())?;
-    std::fs::rename(&tmp, &path).map_err(|_| "rename".to_owned())
+    crate::write_profile_file(&path, &blob)
 }
 
 pub fn load_api_key() -> Option<ApiKey> {
@@ -583,12 +581,12 @@ pub fn load_api_key() -> Option<ApiKey> {
         let _ = std::fs::remove_file(&path);
         return None;
     }
-    let key = value.get("apiKey")?.as_str()?.trim().to_owned();
+    let key = value.get("apiKey")?.as_str()?;
     match value.get("provider")?.as_str()? {
-        "groq" => ApiKey::new(&key),
+        "groq" => ApiKey::new(key),
         "custom" => ApiKey::custom(
             value.get("baseUrl")?.as_str()?,
-            &key,
+            key,
             value.get("model")?.as_str()?,
         )
         .ok(),

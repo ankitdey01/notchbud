@@ -10,13 +10,13 @@ pub const WINDOW_UNITS_W: f32 = 640.0;
 pub const WINDOW_UNITS_H: f32 = 190.0;
 
 // --- geometry constants, mirrored from Nusa at 1.25 DPI (1300px measured) ---
-// Island core: 420x140.4 layout units (525x176 phys px), horizontally
+// Island core: 420x145 layout units (~525x181 phys px at 125%), horizontally
 // centered, flush with the screen top. The TOP corners are not square: each
 // is a convex quarter-circle "swoop" whose center sits on the flat top edge,
 // r = 16.8 units (21 phys px), flaring the silhouette 2x16.8 units WIDER at
 // y=0 than the body. Bottom corners: quarter circles, r = 35.2 units (44 px).
 pub const ISLAND_W: f32 = 420.0;
-pub const ISLAND_H: f32 = 140.4;
+pub const ISLAND_H: f32 = 145.0;
 pub const ISLAND_X: f32 = (WINDOW_UNITS_W - ISLAND_W) / 2.0;
 pub const ISLAND_FLARE_R: f32 = 16.8; // top swoop radius (unit-scaled, not px-fixed)
 pub const ISLAND_BOT_R: f32 = 35.2; // bottom corner radius
@@ -276,6 +276,7 @@ impl Overlay {
     }
 }
 
+#[derive(Default)]
 pub struct Chat {
     /// The active Groq or custom connection; None = not connected.
     pub tokens: Option<crate::connector::auth::ApiKey>,
@@ -311,27 +312,7 @@ pub struct Chat {
 
 impl Chat {
     pub fn new() -> Self {
-        Chat {
-            tokens: None,
-            model: None,
-            stream: String::new(),
-            history: Vec::new(),
-            context_summary: None,
-            context_compacting: false,
-            context_usage: None,
-            retryable: false,
-            output_limited: None,
-            streaming: false,
-            signing_in: false,
-            notice: None,
-            error: None,
-            catalog_models: Vec::new(),
-            catalog_status: None,
-            catalog_loading: false,
-            catalog_checked: false,
-            catalog_rejected: false,
-            catalog_base_url: String::new(),
-        }
+        Self::default()
     }
 
     pub fn connected(&self) -> bool {
@@ -346,7 +327,7 @@ impl Chat {
     /// bubble (see renderChat). The full-size image is never stored —
     /// history keeps the cheap thumb only.
     pub fn push_history_image(&mut self, role: Role, text: String, thumb: String) {
-        let thumb = (!thumb.trim().is_empty()).then(|| thumb);
+        let thumb = (!thumb.trim().is_empty()).then_some(thumb);
         self.history.push((role, text, thumb));
     }
 
@@ -400,10 +381,9 @@ impl Chat {
             },
             None => ("none", serde_json::Value::Null, serde_json::Value::Null),
         };
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "greeting": greeting,
             "status": self.status_text(),
-            "history": history,
             "stream": self.stream,
             "streaming": self.streaming,
             "contextCompacting": self.context_compacting,
@@ -424,7 +404,9 @@ impl Chat {
             "customCatalogLoading": self.catalog_loading,
             "customCatalogChecked": self.catalog_checked,
             "customCatalogRejected": self.catalog_rejected,
-        })
+        });
+        state["history"] = serde_json::Value::Array(history);
+        state
     }
 
     /// Delta-only payload: a streamed token does not reserialize the whole
@@ -449,6 +431,7 @@ pub struct PendingReply {
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[derive(Default)]
 pub struct App {
     pub hwnd: windows::Win32::Foundation::HWND,
     pub scale: f32,
@@ -475,6 +458,12 @@ pub struct App {
     /// Settings edit of the shared provider flow. The saved connection stays
     /// active until a replacement is saved successfully.
     pub connection_editing: bool,
+    /// Worker results are accepted only by the request that started them.
+    pub key_gen: u32,
+    pub catalog_gen: u32,
+    pub shot_gen: u32,
+    /// Last handled draft ID and whether it entered chat history.
+    pub submit_ack: Option<(u64, bool)>,
 
     /// Topbar overlay page (menu / chats / notifications / settings).
     /// `None` means the base [`Screen`] owns the frame. Set via the "nav"
@@ -492,9 +481,9 @@ pub struct App {
     /// the confirm page, cleared on Yes/No). Only valid while the overlay
     /// is ConfirmDelete — the confirm page is unreachable otherwise.
     pub pending_delete: String,
-    /// Camera screenshot awaiting send (full PNG data URL). Set by the
-    /// take_shot intent, attached to the next submit, then cleared. Never
-    /// archived (see the shortcut note in shot.rs).
+    pub shot_loading: bool,
+    pub shot_failed: bool,
+    /// Camera or clipboard image attached to the next submit. Never archived.
     pub pending_image: String,
     /// Display thumb for the pending shot: previews in the pill, then
     /// rides the history turn (history keeps the cheap thumb only).
@@ -537,32 +526,7 @@ impl App {
             scale,
             width,
             height,
-            expanded: false,
-            web_visible: false,
-            mouse_inside: false,
-            chat: Chat::new(),
-            replies: std::collections::HashMap::new(),
-            display_name: String::new(),
-            rename: false,
-            connection_editing: false,
-            overlay: Overlay::None,
-            sessions: Vec::new(),
-            session_id: String::new(),
-            session_title: String::new(),
-            pending_delete: String::new(),
-            pending_image: String::new(),
-            pending_thumb: String::new(),
-            github_updates_enabled: false,
-            update_inflight: false,
-            update_gen: 0,
-            update_version: None,
-            update_url: None,
-            update_status: None,
-            bar_area: [0.0; 4],
-            rgn_area: [0.0; 4],
-            win_x: 0,
-            win_y: 0,
-            last_web_push_ms: 0,
+            ..Self::default()
         }
     }
 
@@ -602,6 +566,14 @@ impl App {
         }
     }
 
+    fn needs_name(&self) -> bool {
+        self.shows_greeting() && (self.rename || self.display_name.trim().is_empty())
+    }
+
+    pub fn can_attach_image(&self) -> bool {
+        matches!(self.page(), "home" | "chat") && !self.needs_name() && !self.shot_loading
+    }
+
     /// Close the overlay and return to the base screen.
     pub fn close_overlay(&mut self) {
         self.overlay = Overlay::None;
@@ -613,19 +585,14 @@ impl App {
     /// * "auth" — close the overlay so the base auth step shows (signin
     ///   when signed out, home/chat when signed in).
     /// * "home" | "chat" | "back" | "" — close the overlay, stay on base.
+    ///
     /// Returns true when the overlay changed.
     pub fn navigate(&mut self, target: &str) -> bool {
         let prev = self.overlay;
-        match Overlay::from_target(target) {
-            Some(next) => {
-                self.overlay = if prev == next { Overlay::None } else { next };
-            }
-            None => {
-                // "auth" / "home" / "chat" / "back" all resolve to the base
-                // screen — the base Screen enum already picks the right one.
-                self.overlay = Overlay::None;
-            }
-        }
+        self.overlay = match Overlay::from_target(target) {
+            Some(next) if next != prev => next,
+            _ => Overlay::None,
+        };
         self.overlay != prev
     }
 
@@ -663,11 +630,7 @@ impl App {
         } else {
             serde_json::json!(self.display_name)
         };
-        v["needsName"] = serde_json::json!(
-            self.chat.connected()
-                && !self.chat.has_chatted()
-                && (self.rename || self.display_name.trim().is_empty())
-        );
+        v["needsName"] = serde_json::json!(self.needs_name());
         v["email"] = serde_json::Value::Null;
         v["keyReady"] = serde_json::json!(self.chat.connected());
         v["editingConnection"] = serde_json::json!(self.connection_editing);
@@ -687,7 +650,7 @@ impl App {
                 })
             })
             .collect();
-        let sessions: Vec<serde_json::Value> = self
+        v["sessions"] = self
             .sessions
             .iter()
             .map(|s| {
@@ -698,9 +661,14 @@ impl App {
                 })
             })
             .collect();
-        v["sessions"] = serde_json::json!(sessions);
         v["currentId"] = serde_json::json!(self.session_id);
-        // Camera preview: the thumb data URL when a shot is attached, else null.
+        v["imageLoading"] = self.shot_loading.into();
+        if let Some((id, accepted)) = self.submit_ack {
+            v["submitAck"] = serde_json::json!({ "id": id, "accepted": accepted });
+        }
+        if self.shot_failed {
+            v["imageError"] = "Couldn't attach image. Try again.".into();
+        }
         v["pendingImage"] = if self.pending_thumb.trim().is_empty() {
             serde_json::Value::Null
         } else {
@@ -736,7 +704,7 @@ impl App {
 /// island. Collapse only on a cursor truly outside the island bar.
 /// `None` (position unreadable) collapses — fail closed, never stuck open.
 pub fn page_leave_collapses(bar: &[f32; 4], cursor: Option<(f32, f32)>) -> bool {
-    cursor.map_or(true, |(x, y)| !App::hit(bar, x, y))
+    cursor.is_none_or(|(x, y)| !App::hit(bar, x, y))
 }
 
 /// Mousemove choreography decision: closed->open transitions only. Moves
@@ -781,7 +749,7 @@ mod tests {
         assert!(!App::hit(&bar, 9.9, 7.0));
         // parent strips around an inset WebView child count as inside:
         // a child->strip move must not collapse.
-        let island = [110.0, 0.0, 530.0, 140.4];
+        let island = [110.0, 0.0, 530.0, ISLAND_H];
         assert!(App::hit(&island, 115.0, 70.0));
         assert!(App::hit(&island, 525.0, 5.0));
         assert!(!App::hit(&island, 531.0, 70.0));
@@ -939,6 +907,29 @@ mod tests {
         app.rename = true;
         let v: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
         assert_eq!(v["needsName"], false);
+    }
+
+    #[test]
+    fn only_ready_chat_prompts_accept_image_paste() {
+        let mut app = blank_app();
+        assert!(!app.can_attach_image());
+        sign_in(&mut app);
+        assert!(!app.can_attach_image());
+        app.display_name = "Alex".into();
+        assert!(app.can_attach_image());
+        app.rename = true;
+        assert!(!app.can_attach_image());
+        app.rename = false;
+        app.chat.push_history(Role::User, "hi".into());
+        assert!(app.can_attach_image());
+        app.connection_editing = true;
+        assert!(!app.can_attach_image());
+        app.connection_editing = false;
+        app.overlay = Overlay::Settings;
+        assert!(!app.can_attach_image());
+        app.close_overlay();
+        app.shot_loading = true;
+        assert!(!app.can_attach_image());
     }
 
     #[test]

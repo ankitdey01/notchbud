@@ -11,6 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -33,13 +34,30 @@ use crate::state::{ISLAND_H, ISLAND_W, ISLAND_X};
 /// `Box<String>` (JSON text) to free.
 pub const WM_WEBMSG: u32 = WM_APP + 20;
 
+/// Post an owned payload for the receiving handler to reclaim.
+///
+/// # Safety
+/// The receiving message handler must reclaim this exact payload type once.
+pub unsafe fn post_worker_payload<T: Send + 'static>(
+    hwnd: HWND,
+    message: u32,
+    kind: usize,
+    payload: T,
+) {
+    let payload = Box::into_raw(Box::new(payload));
+    if PostMessageW(Some(hwnd), message, WPARAM(kind), LPARAM(payload as isize)).is_err() {
+        // A failed post transfers no ownership to the receiving handler.
+        drop(Box::from_raw(payload));
+    }
+}
+
 static READY: AtomicBool = AtomicBool::new(false);
 
 // COM interfaces are apartment-threaded: UI thread only, hence thread-local.
 thread_local! {
     static CONTROLLER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
     static WEBVIEW: RefCell<Option<ICoreWebView2>> = const { RefCell::new(None) };
-    static PENDING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PENDING: RefCell<Option<Rc<String>>> = const { RefCell::new(None) };
     static PAGE_LOADED: Cell<bool> = const { Cell::new(false) };
     static IDLE: RefCell<IdleState> = RefCell::new(IdleState::default());
 }
@@ -246,6 +264,7 @@ pub fn default_write_probe(dir: &Path) -> bool {
     match std::fs::OpenOptions::new()
         .write(true)
         .create(true)
+        .truncate(false)
         .open(&probe)
     {
         Ok(_) => std::fs::remove_file(&probe).is_ok(),
@@ -521,12 +540,7 @@ pub fn init(parent: HWND, scale: f32) {
                     if a.WebMessageAsJson(&mut msg).is_ok() {
                         let json = take_pwstr(msg);
                         let hwnd = HWND(raw_parent as *mut _);
-                        let _ = PostMessageW(
-                            Some(hwnd),
-                            WM_WEBMSG,
-                            WPARAM(0),
-                            LPARAM(Box::into_raw(Box::new(json)) as isize),
-                        );
+                        post_worker_payload(hwnd, WM_WEBMSG, 0, json);
                     }
                     Ok(())
                 },
@@ -619,7 +633,9 @@ fn flush_pending() {
 /// Push Rust state into the page. Best-effort before load finishes —
 /// the pending copy replays on NavigationCompleted and on next expand.
 pub fn push_state(json_state: &str) {
-    let js = format!("window.notchbud&&window.notchbud.render({json_state})");
+    let js = Rc::new(format!(
+        "window.notchbud&&window.notchbud.render({json_state})"
+    ));
     PENDING.with_borrow_mut(|p| *p = Some(js.clone()));
     if READY.load(Ordering::Acquire) {
         exec(&js);
@@ -644,6 +660,22 @@ pub fn forward_key(code: usize) {
         return;
     }
     exec(&format!("window.notchbud&&window.notchbud.key({code})"));
+}
+
+/// One WebView call per paste. Only numbers enter the script, and each
+/// character still goes through the same field limits and selection handling.
+pub fn forward_paste(text: &str) {
+    if READY.load(Ordering::Acquire) {
+        let codes: Vec<u32> = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(2048)
+            .map(u32::from)
+            .collect();
+        exec(&format!(
+            "if(window.notchbud) for(const c of {codes:?}) window.notchbud.key(c)"
+        ));
+    }
 }
 
 /// Forward Ctrl+key shortcuts (copy / select-all / cut / paste).

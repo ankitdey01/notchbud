@@ -15,7 +15,7 @@ fn api_key() -> String {
             return k;
         }
     }
-    if let Some(saved) = auth::load_api_key() {
+    if let Some(saved) = auth::load_api_key().filter(|saved| !saved.is_custom()) {
         return saved.key;
     }
     eprintln!("set GROQ_API_KEY or save a key in the island first");
@@ -24,34 +24,29 @@ fn api_key() -> String {
 
 fn main() {
     let key = api_key();
-    if auth::ApiKey::new(&key).is_none() {
+    let Some(connection) = auth::ApiKey::new(&key) else {
         eprintln!("key doesn't look like a Groq API key (it starts with gsk_)");
         std::process::exit(2);
-    }
+    };
 
-    // model inventory: what this key's catalog offers
-    match auth::list_models(&key) {
-        Ok(models) if !models.is_empty() => {
-            let names: Vec<String> = models.iter().map(|m| m.slug.clone()).collect();
-            println!("models: {}", names.join(", "));
-        }
-        _ => println!("models: listing unreadable"),
-    }
-
-    // one streamed request against the first catalog model
-    let model = match auth::pick_model(&key) {
-        Ok(m) => m,
-        Err(m) => {
-            println!("request: FAILED — {m}");
+    let models = match auth::list_models(&key) {
+        Ok(models) => models,
+        Err(error) => {
+            println!("request: FAILED — {error}");
             return;
         }
+    };
+    let names: Vec<_> = models.iter().map(|m| m.slug.as_str()).collect();
+    println!("models: {}", names.join(", "));
+    let Some(model) = auth::pick_model_from(names) else {
+        println!("request: FAILED — No models are available for this Groq API key right now.");
+        return;
     };
     println!("trying model {model} …");
     let history = [Msg {
         role: Role::User,
         text: "Reply with the single word: OK".into(),
     }];
-    let connection = auth::ApiKey::new(&key).expect("valid Groq API key");
     let res = chat::stream_chat(
         &connection,
         &model,

@@ -145,17 +145,20 @@ pub fn plan_with_output(
 
     let previous = previous_summary(history, previous, latest_user);
     let start = previous.map_or(0, |summary| summary.through);
-    let all_tokens = overhead
-        + history[start..]
-            .iter()
-            .map(|turn| message_tokens(&turn.1))
-            .sum::<usize>()
-        + previous.map_or(0, |summary| summary_tokens(&summary.text));
+    let previous_tokens = previous.map_or(0, |summary| summary_tokens(&summary.text));
+    // Once over budget, only the recent groups below influence the cut.
+    let mut all_tokens = overhead + latest_tokens + previous_tokens;
+    for (_, text, _) in &history[start..latest_user] {
+        if all_tokens > budget {
+            break;
+        }
+        all_tokens += message_tokens(text);
+    }
     let mut retained_tokens = overhead + latest_tokens;
     let mut through = latest_user;
     if all_tokens <= budget {
         through = start;
-        retained_tokens = all_tokens - previous.map_or(0, |summary| summary_tokens(&summary.text));
+        retained_tokens = all_tokens - previous_tokens;
     } else {
         // Leave room for a summary and future turns. Cut only before a user message.
         let summary_budget = (budget / 4).min(SUMMARY_TOKENS + 44);
@@ -178,34 +181,31 @@ pub fn plan_with_output(
     let summary_budget = (budget - retained_tokens)
         .min(window / 4)
         .min(SUMMARY_TOKENS + 44);
-    let summary = if through > start
-        || previous.is_some_and(|summary| summary_tokens(&summary.text) > summary_budget)
-    {
-        Some(ContextSummary {
-            through,
-            text: String::new(),
-        })
+    let (summary, summary_cost) = if through > start || previous_tokens > summary_budget {
+        if summary_budget < summary_tokens("Facts") + 32 {
+            return Err("This prompt leaves too little room for earlier chat context. Shorten it or start a new chat.".into());
+        }
+        (
+            Some(ContextSummary {
+                through,
+                text: String::new(),
+            }),
+            0,
+        )
     } else {
-        previous.cloned()
+        (previous.cloned(), previous_tokens)
     };
-    if summary.as_ref().is_some_and(|summary| {
-        summary.text.is_empty() && summary_budget < summary_tokens("Facts") + 32
-    }) {
-        return Err("This prompt leaves too little room for earlier chat context. Shorten it or start a new chat.".into());
-    }
-    let mut plan = ContextPlan {
+    Ok(ContextPlan {
         turns: history[through..]
             .iter()
             .map(|(role, text, _)| (*role, text.clone()))
             .collect(),
         summary,
         output_tokens,
-        input_tokens: retained_tokens,
+        input_tokens: retained_tokens + summary_cost,
         summary_budget,
         input_without_summary: retained_tokens,
-    };
-    plan.input_tokens += plan.active_summary().map_or(0, summary_tokens);
-    Ok(plan)
+    })
 }
 
 pub fn summary_request(

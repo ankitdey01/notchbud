@@ -18,6 +18,7 @@ jobs:
         run: |
           $cargoVer = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"' | ForEach-Object { $_.Matches.Groups[1].Value } | Select-Object -First 1)
           if ($env:GITHUB_REF_NAME -cne "v$cargoVer") { throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml $cargoVer" }
+          "SETUP_VERSION=$cargoVer" >> $env:GITHUB_ENV
 
       - run: cargo test --locked --target x86_64-pc-windows-msvc
 
@@ -34,8 +35,7 @@ jobs:
       - name: Sync installer version + build setup
         shell: pwsh
         run: |
-          $cargoVer = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"' | ForEach-Object { $_.Matches.Groups[1].Value } | Select-Object -First 1)
-          (Get-Content installer/notchbud.iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$cargoVer`"" | Set-Content installer/notchbud.iss
+          (Get-Content installer/notchbud.iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$env:SETUP_VERSION`"" | Set-Content installer/notchbud.iss
           New-Item -ItemType Directory -Force target/release | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/notchbud.exe target/release/notchbud.exe
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -58,6 +58,6 @@ jobs:
             See the [changelog](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md) for release details.
           files: |
             target/release/notchbud.exe
-            installer/Output/*.exe
+            installer/Output/Notchbud-Setup-${{ env.SETUP_VERSION }}.exe
             target/msix-store/Notchbud.Store_${{ steps.store.outputs.version }}_x64.msix
             target/msix-store/Notchbud.Store_${{ steps.store.outputs.version }}_x64.msix.sha256

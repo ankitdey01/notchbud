@@ -98,6 +98,10 @@ fn close_curve_is_as_smooth_as_open() {
 fn open_curve_starts_at_from_and_settles_at_open() {
     let from = scale_idle();
     let (segs, settle) = sample_shell_animation(true, from);
+    for ms in 0..=(settle * 1000.0) as u32 {
+        let height = eval_axis(&segs, 1, ms as f64 / 1000.0) * ISLAND_H;
+        assert!(height <= WINDOW_UNITS_H - 2.0, "opening clipped at {ms} ms");
+    }
     for a in 0..2 {
         assert!((eval_axis(&segs, a, 0.0) - from[a]).abs() < 1e-4);
         assert!((eval_axis(&segs, a, settle as f64) - 1.0).abs() < 2e-3);
@@ -131,7 +135,7 @@ fn downward_exit_collapses_exactly_once() {
     // strip, inside the bar) -> parent mousemove -> parent leave (outside).
     // Buggy routing collapsed on the page leave, re-expanded on the move,
     // and collapsed again: close -> open -> close mid-gesture.
-    let bar = [110.0, 0.0, 530.0, 140.4];
+    let bar = [110.0, 0.0, 530.0, ISLAND_H];
     let mut expanded = true;
     let mut mouse_inside = false; // parent saw a leave entering the child
     let mut collapses = 0;
@@ -166,13 +170,13 @@ fn downward_exit_collapses_exactly_once() {
 
 #[test]
 fn leave_decisions_agree_on_boundaries() {
-    let bar = [110.0, 0.0, 530.0, 140.4];
+    let bar = [110.0, 0.0, 530.0, ISLAND_H];
     // Inside (strip around an inset child) never collapses...
     assert!(!page_leave_collapses(&bar, Some((111.0, 1.0))));
-    assert!(!page_leave_collapses(&bar, Some((529.9, 139.0))));
+    assert!(!page_leave_collapses(&bar, Some((529.9, ISLAND_H - 1.0))));
     // ...outside always does, and an unreadable position fails closed.
     assert!(page_leave_collapses(&bar, Some((530.0, 70.0))));
-    assert!(page_leave_collapses(&bar, Some((300.0, 140.4))));
+    assert!(page_leave_collapses(&bar, Some((300.0, ISLAND_H))));
     assert!(page_leave_collapses(&bar, None));
     // Choreography only on closed -> open.
     assert!(expand_on_mousemove(false));

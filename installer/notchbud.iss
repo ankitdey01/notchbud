@@ -16,11 +16,9 @@
 ;   - Optional "Start with Windows" (current-user Run value "Notchbud")
 ;   - Settings -> Apps uninstall entry (Inno auto-creates unins000.exe —
 ;     that IS the uninstaller, no separate file needed).
-; No admin rights needed at any point: the app itself only ever writes
-; HKCU (Run key) + %APPDATA%\notchbud\auth.bin at runtime.
 
 #define MyAppName "Notchbud"
-#define MyAppVersion "0.1.8"
+#define MyAppVersion "0.1.9"
 #define MyAppExe "notchbud.exe"
 #define MyAppPublisher "Notchbud"
 
@@ -79,13 +77,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#MyAppExe}"; Description: "Launch Notchbud"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
-// Always clean the tray-created autostart entry too, plus optionally the
-// DPAPI login blob at %APPDATA%\notchbud\auth.bin.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunKey: string;
   DataDir: string;
-  AuthFile: string;
   ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
@@ -99,21 +94,13 @@ begin
     RegDeleteValue(HKCU, RunKey, 'Notchbud');
     RegDeleteValue(HKLM, RunKey, 'Notchbud');
 
-    // 3. Ask about sign-in data. Default is KEEP (No) so a reinstall stays
-    //    signed in; Yes wipes %APPDATA%\notchbud entirely.
     DataDir := ExpandConstant('{userappdata}\notchbud');
-    AuthFile := DataDir + '\auth.bin';
-    if FileExists(AuthFile) then
+    if DirExists(DataDir) and not UninstallSilent then
     begin
-      if MsgBox('Delete your Notchbud sign-in data?' + #13#10 + #13#10 +
-        AuthFile + #13#10 + #13#10 +
-        'Click Yes to sign out this PC completely, or No to keep it for a reinstall.',
-        mbConfirmation, MB_YESNO) = IDYES then
+      if MsgBox('Delete all Notchbud chats, saved sign-in and settings?' + #13#10 +
+        DataDir + #13#10 + 'Choose No to keep them for a reinstall.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir, True, True, True);
-    end
-    else if DirExists(DataDir) then
-    begin
-      DelTree(DataDir, True, True, True);
     end;
   end;
 end;

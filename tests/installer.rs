@@ -11,26 +11,6 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn cargo_version() -> String {
-    let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
-    let mut in_package = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line == "[package]" {
-            in_package = true;
-            continue;
-        }
-        if line.starts_with('[') {
-            in_package = false;
-        }
-        if in_package && line.starts_with("version") {
-            let v = line.split('=').nth(1).unwrap().trim().trim_matches('"');
-            return v.to_owned();
-        }
-    }
-    panic!("version not found in Cargo.toml [package]");
-}
-
 fn iss() -> String {
     fs::read_to_string(root().join("installer/notchbud.iss")).unwrap()
 }
@@ -38,7 +18,7 @@ fn iss() -> String {
 fn setup_path() -> PathBuf {
     root().join(format!(
         "installer/Output/Notchbud-Setup-{}.exe",
-        cargo_version()
+        env!("CARGO_PKG_VERSION")
     ))
 }
 
@@ -177,14 +157,6 @@ fn e2e_silent_install_uninstall() {
         "default install must not set autostart"
     );
 
-    // The uninstaller asks about saved login data when auth.bin exists, and a
-    // modal box would hang headless runs — tear down manually in that case.
-    let authbin = dirs_appdata_notchbud_authbin();
-    if authbin.exists() {
-        println!("auth.bin present: manual teardown to avoid the login-data prompt");
-        teardown_manual(&scratch);
-        return;
-    }
     let st = std::process::Command::new(scratch.join("unins000.exe"))
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         .status()
@@ -192,24 +164,4 @@ fn e2e_silent_install_uninstall() {
     assert!(st.success(), "silent uninstall failed");
     assert!(!scratch.join("notchbud.exe").exists(), "exe must be gone");
     let _ = fs::remove_dir_all(&scratch);
-}
-
-fn dirs_appdata_notchbud_authbin() -> PathBuf {
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("notchbud/auth.bin")
-}
-
-fn teardown_manual(scratch: &Path) {
-    let _ = fs::remove_dir_all(scratch);
-    let menu = PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
-        .join("Microsoft/Windows/Start Menu/Programs/Notchbud");
-    let _ = fs::remove_dir_all(menu);
-    // best-effort removal of this installer's Apps entry (name carries the
-    // historical AppId; ignore failure — a stale entry is cosmetic)
-    let _ = std::process::Command::new("reg")
-        .args([
-            "delete",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E3C9A1B-4F2D-4C7A-9E1B-0A1B2C3D4E50}}_is1",
-            "/f",
-        ])
-        .status();
 }

@@ -1012,7 +1012,7 @@ body {
 }
 
 /* ---------- overlay page fit (menu / notifications / settings) ----------
-   The shell is 140 units tall: ~94px remain below the topbar, so every
+   The shell is 145 units tall: ~99px remain below the topbar, so every
    overlay page must fit without scrolling, or its action row gets sheared
    by the shell's bottom edge. What goes: page heads (the highlighted
    topbar icon already says where you are), page sub-lines, and the Back

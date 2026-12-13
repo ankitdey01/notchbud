@@ -83,7 +83,9 @@ Only one provider is active at a time. Leaving the key blank keeps the saved key
 
 Your recent chat stays in the island. Extra options live in the tray icon.
 
-Switch providers or edit the connection from Settings (gear icon) → Edit connection — the current connection keeps working until the replacement saves. Disconnect signs out and removes the saved login. The camera button attaches a screenshot to your next question: on Groq it is read by the vision model automatically, on Custom it is sent to your selected model, which must accept images.
+Switch providers or edit the connection from Settings (gear icon) → Edit connection — the current connection keeps working until the replacement saves. Disconnect signs out and removes the saved login.
+
+To ask about part of your screen, press **Win+Shift+S**, select a region, then hover over the island and press **Ctrl+V** in Home or Chat. You can also paste a copied PNG or bitmap, or use the camera button to capture the primary screen. Check the preview, type your question and send. Pasting another image replaces the attachment. Click **×** to remove it. Groq uses its vision model automatically. A custom model must support images.
 
 ## Privacy
 
@@ -146,7 +148,7 @@ Saved chats keep the full text transcript on your PC. Notchbud budgets requests 
 <details>
 <summary><b>How do I sign out or wipe my data?</b></summary>
 
-Pick Disconnect in the tray menu (or Settings → Sign out) to sign out. If you uninstall, the uninstaller asks whether to delete your sign-in data too.
+Pick Disconnect in the tray menu (or Settings → Sign out) to sign out. When uninstalling, choose No to keep your chats, sign-in and settings for a reinstall. Yes deletes the entire Notchbud profile. Silent uninstalls keep it.
 
 </details>
 

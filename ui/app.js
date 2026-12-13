@@ -144,9 +144,10 @@
   let isStreaming = false;
   // Block duplicate requests until Rust acknowledges the action with a render.
   let awaitingAck = false;
+  let pendingSubmit = null;
   function refreshSend() {
     for (const p of PROMPTS) {
-      p.send.disabled = awaitingAck || (!isStreaming && !p.input.value.trim());
+      p.send.disabled = awaitingAck || (!isStreaming && (latestState.imageLoading || !p.input.value.trim()));
       p.send.classList.toggle("is-stopping", isStreaming);
       p.send.setAttribute("aria-label", isStreaming ? "Stop response" : "Send");
     }
@@ -455,11 +456,7 @@
     // still drives `busy` above, and every outcome is in the console log.
   }
 
-  // Rust -> web: full state render. Inputs are owned by key()/typing:
-  // render() never syncs input values so state pushes cannot overwrite
-  // text entered while the inputs are unfocused; submitInput() clears
-  // after submission. Page bodies are a lookup, not a branch chain:
-  // unknown pages fall back to home visuals rather than a blank island.
+  // Keep local drafts across unrelated state pushes.
   function renderSignin(s) {
     const signingIn = !!s.signingIn;
     const t = (s.status && String(s.status).trim()) ? s.status : "";
@@ -514,7 +511,7 @@
   }
 
   function renderHome(s) {
-    greeting.textContent = s.greeting || "";
+    greeting.textContent = s.imageError || s.greeting || "";
     setGreetIcon(s.greeting);
     // First-run name step owns Home alone until answered — no navbar, no
     // greeting, no chat box (mirrors SignIn owning the frame when signed
@@ -585,7 +582,8 @@
   }
 
   function renderChat(s, streamOnly) {
-    if (chatStatus.textContent !== (s.status || "")) setStatus(chatStatus, s.status);
+    const status = [s.imageError, s.status].filter(Boolean).join("\n");
+    if (chatStatus.textContent !== status) setStatus(chatStatus, status);
     const turns = s.history || [];
     chatRetry.hidden = s.streaming || !s.retryable;
     if (!streamOnly) {
@@ -644,15 +642,13 @@
     }
   }
 
-  // Camera preview: one pending screenshot shared by both prompts —
-  // the thumbnail shows in whichever askbox is visible. Between click
-  // and arrival the skeleton shimmers in the thumbnail's exact spot; the
-  // next push always hides it (image or not), so it can never stick.
+  // Camera and clipboard share one removable attachment across both prompts.
   function renderShot(s) {
     const url = (s.pendingImage && String(s.pendingImage).trim()) || "";
     for (const p of PROMPTS) {
-      p.shot.hidden = !url;
-      p.skel.hidden = true;
+      p.shot.hidden = !url && !s.imageLoading;
+      p.skel.hidden = !s.imageLoading;
+      p.cam.disabled = !!s.imageLoading;
       if (url) {
         p.img.hidden = false;
         if (p.img.getAttribute("src") !== url) p.img.src = url;
@@ -696,7 +692,12 @@
     navNotifications.setAttribute("aria-label", unread ? `Notifications (${unread} unread)` : "Notifications");
     (RENDERERS[known ? page : "home"] || (() => {}))(s);
     isStreaming = !!s.streaming;
-    awaitingAck = false;
+    if (pendingSubmit && s.submitAck?.id === pendingSubmit.id) {
+      const { input, text } = pendingSubmit;
+      if (s.submitAck.accepted && input.value === text) input.value = "";
+      pendingSubmit = null;
+    }
+    awaitingAck = !!pendingSubmit;
     renderShot(s);
     refreshSend();
   }
@@ -927,11 +928,12 @@
         }
         return;
       }
-      if (isStreaming || awaitingAck) return;
+      if (isStreaming || awaitingAck || latestState.imageLoading) return;
+      const id = (latestState.submitAck?.id ?? 0) + 1;
+      pendingSubmit = { id, input, text: t };
       awaitingAck = true;
-      input.value = "";
       refreshSend();
-      post({ type: "submit", text: t });
+      post({ type: "submit", id, text: t });
     } else if (lastScreen === "signin") {
       submitKey();
     }
@@ -970,14 +972,8 @@
       }
       stopChat(p.input);
     });
-    if (p.cam) p.cam.addEventListener("click", () => {
-      // Show the skeleton now; renderShot swaps in the image (or hides
-      // everything) on the very next push.
-      p.shot.hidden = false;
-      p.skel.hidden = false;
-      p.img.hidden = true;
-      post({ type: "take_shot" });
-    });
+    p.cam.title = "Capture screen or press Ctrl+V to paste an image";
+    p.cam.addEventListener("click", () => post({ type: "take_shot" }));
     if (p.shotX) p.shotX.addEventListener("click", () => post({ type: "clear_shot" }));
   }
   function submitKey() {

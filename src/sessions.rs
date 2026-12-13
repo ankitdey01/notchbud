@@ -91,8 +91,9 @@ impl Session {
 
 /// First `max` chars plus '…' when cut. Single source for the list snippets.
 fn truncate(s: &str, max: usize) -> String {
-    let mut out: String = s.chars().take(max).collect();
-    if s.chars().count() > max {
+    let mut chars = s.chars();
+    let mut out: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
         out.push('…');
     }
     out
@@ -155,15 +156,8 @@ pub fn save_sessions(sessions: &[Session]) {
     let Some(path) = sessions_path() else {
         return;
     };
-    if std::fs::create_dir_all(path.parent().unwrap()).is_err() {
-        return;
-    }
-    let Ok(text) = serde_json::to_string(sessions) else {
-        return;
-    };
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if let Ok(json) = serde_json::to_vec(sessions) {
+        let _ = crate::write_profile_file(&path, &json);
     }
 }
 
@@ -233,6 +227,13 @@ mod tests {
         assert_eq!(restored.messages.len(), 24);
         assert_eq!(restored.messages[0].text, "Message 0");
         assert_eq!(restored.context_summary, Some(summary));
+    }
+
+    #[test]
+    fn truncation_looks_one_unicode_scalar_past_the_limit() {
+        assert_eq!(truncate("😃語", 2), "😃語");
+        assert_eq!(truncate("😃語x", 2), "😃語…");
+        assert_eq!(truncate("", 0), "");
     }
 
     #[test]

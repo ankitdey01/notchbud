@@ -21,3 +21,19 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
     }
     std::env::var_os("APPDATA").map(|base| std::path::Path::new(&base).join("notchbud"))
 }
+
+/// Replace a profile file only after writing the complete new value next to it.
+pub fn write_profile_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().ok_or("mkdir")?).map_err(|_| "mkdir")?;
+    // The single-instance mutex is session-local. Each writer owns its staging file.
+    let tmp = path.with_added_extension(format!("{}.tmp", sessions::new_id()));
+    let mut file = std::fs::File::create_new(&tmp).map_err(|_| "write")?;
+    let written = file.write_all(bytes).map_err(|_| "write");
+    drop(file);
+    let result = written.and_then(|_| std::fs::rename(&tmp, path).map_err(|_| "rename"));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result.map_err(String::from)
+}

@@ -16,8 +16,8 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 The Store package and checksum are under `target/msix-store/`. The manifest
 uses the published `AnkitDey.Notchbud` identity from `StoreIdentity.psd1`. The
 Store package version is independent of Cargo and Git tags. For GitHub release
-`v0.1.8`, the package is `Notchbud.Store_1.0.1.0_x64.msix`, an update from Store
-version `1.0.0.0`. Before each subsequent Store release, increase the version
+`v0.1.9`, the package is `Notchbud.Store_1.0.2.0_x64.msix`, an update from Store
+version `1.0.1.0`. Before each subsequent Store release, increase the version
 in `StoreIdentity.psd1` above the last published package, keeping the fourth
 part at `0` and retaining the package identity.
 
@@ -43,7 +43,7 @@ the package and leave a draft for review.
 
 ```powershell
 msstore reconfigure --tenantId $env:PARTNER_CENTER_TENANT_ID --sellerId $env:PARTNER_CENTER_SELLER_ID --clientId $env:PARTNER_CENTER_CLIENT_ID --clientSecret $env:PARTNER_CENTER_CLIENT_SECRET
-msstore publish './target/msix-store/Notchbud.Store_1.0.1.0_x64.msix' --appId $env:STORE_PRODUCT_ID --noCommit
+msstore publish './target/msix-store/Notchbud.Store_1.0.2.0_x64.msix' --appId $env:STORE_PRODUCT_ID --noCommit
 ```
 
 Review and submit the draft in Partner Center to start certification.

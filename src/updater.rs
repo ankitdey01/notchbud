@@ -44,38 +44,19 @@ pub fn version_newer(latest: &str, current: &str) -> bool {
     l > c
 }
 
-/// Pick the Inno Setup asset from a `/releases/latest` payload.
-/// The asset named for this tag (`Notchbud-Setup-{version}.exe`) wins:
-/// a release can carry a stale setup from an older tag (glob upload),
-/// and installing that re-triggers the same update forever. Falls back
-/// to the first setup exe only when nothing is versioned.
+/// Only the setup built for this tag can satisfy an update.
 pub fn pick_setup_asset(release: &serde_json::Value) -> Option<(String, String)> {
-    let tag = release.get("tag_name")?.as_str()?;
-    let version = clean_tag(tag);
+    let version = clean_tag(release["tag_name"].as_str()?);
     if version.is_empty() {
         return None;
     }
-    let assets = release.get("assets")?.as_array()?;
-    let wanted = format!("notchbud-setup-{version}.exe");
-    let mut fallback: Option<String> = None;
-    for a in assets {
-        let name = a.get("name")?.as_str().unwrap_or("");
-        let url = a.get("browser_download_url")?.as_str().unwrap_or("");
-        if url.is_empty() {
-            continue;
-        }
-        let lower = name.to_lowercase();
-        if !(lower.contains(SETUP_MARKER) && lower.ends_with(".exe")) {
-            continue;
-        }
-        if lower == wanted {
-            return Some((version, url.to_owned()));
-        }
-        if fallback.is_none() {
-            fallback = Some(url.to_owned());
-        }
-    }
-    fallback.map(|url| (version, url))
+    let wanted = format!("Notchbud-{SETUP_MARKER}-{version}.exe");
+    let url = release["assets"].as_array()?.iter().find_map(|asset| {
+        let name = asset["name"].as_str()?;
+        let url = asset["browser_download_url"].as_str()?;
+        (name.eq_ignore_ascii_case(&wanted) && !url.is_empty()).then_some(url)
+    })?;
+    Some((version, url.to_owned()))
 }
 
 /// One synchronous check against the GitHub API.
@@ -172,6 +153,15 @@ mod tests {
             "assets": [{"name": "Notchbud-Setup-0.1.4.exe", "browser_download_url": ""}]
         });
         assert!(pick_setup_asset(&empty_url).is_none());
+    }
+
+    #[test]
+    fn never_installs_a_different_versions_setup_as_fallback() {
+        let release = serde_json::json!({
+            "tag_name": "v0.1.8",
+            "assets": [{"name":"Notchbud-Setup-0.1.7.exe","browser_download_url":"https://x/old"}]
+        });
+        assert!(pick_setup_asset(&release).is_none());
     }
 
     #[test]

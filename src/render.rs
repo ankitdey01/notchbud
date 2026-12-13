@@ -479,7 +479,7 @@ impl Renderer {
 
     // ---------- island silhouette (windows 0.62: Vector2 points) ----------
     //
-    //  * body 420x140.4 u, sides vertical, bottom edge straight;
+    //  * body ISLAND_W by ISLAND_H, sides vertical, bottom edge straight;
     //  * top corners: two cubics blending the top edge into the side.
     //  * bottom corners: simple circular arcs of radius ISLAND_BOT_R.
     unsafe fn build_island_path(

@@ -15,7 +15,7 @@ fn find_rc_exe() -> Option<PathBuf> {
     for entry in entries.flatten() {
         let version = entry.file_name().to_string_lossy().into_owned();
         let candidate = entry.path().join("x64").join("rc.exe");
-        if candidate.is_file() && best.as_ref().map_or(true, |(v, _)| version > *v) {
+        if candidate.is_file() && best.as_ref().is_none_or(|(v, _)| version > *v) {
             best = Some((version, candidate));
         }
     }

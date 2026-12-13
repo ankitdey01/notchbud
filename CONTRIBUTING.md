@@ -80,7 +80,7 @@ The setup exe lands in `installer/Output/` — gitignored, built by the release 
 ## Release verification and rollback
 
 Before tagging, run the checks above, build the release executable, and check the
-island at 420×140: provider setup, Send/Stop, session reopen, title generation,
+island at 420×145 for provider setup, Send/Stop, session reopen, title generation,
 and Retry after an incomplete response. The isolated MSIX workflow checks package
 validation, temporary signing, installation, and Start-menu activation; it does
 not certify Store eligibility or interactive desktop behavior.

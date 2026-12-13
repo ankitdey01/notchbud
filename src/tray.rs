@@ -35,7 +35,7 @@ pub unsafe fn add_tray(hwnd: HWND) -> windows::core::Result<()> {
     let hmodule = GetModuleHandleW(None)?;
     let hicon: HICON = LoadImageW(
         Some(HINSTANCE(hmodule.0)),
-        PCWSTR(1 as *const u16),
+        PCWSTR(std::ptr::without_provenance(1)),
         IMAGE_ICON,
         32,
         32,

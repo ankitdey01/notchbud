@@ -6,6 +6,23 @@ Release notes with downloads live at <https://notchbud.vercel.app/releases>.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] - 2026-12-13
+
+### Added
+- Paste a screenshot or copied image with Ctrl+V in Home or Chat. Preview it
+  and remove or replace it before sending your question.
+
+### Changed
+- The expanded island is now 420 × 145, with more space for chat history.
+- Long chats and streamed replies use fewer repeated text scans and copies.
+
+### Fixed
+- Keep drafts when an image is still loading and show attachment and reply
+  errors together. Late screenshot results stay out of other chats.
+- Keep display names within 30 characters after capitalization.
+- Isolate concurrent profile saves and ask before deleting chats on uninstall.
+- Only offer a setup file matching the advertised update version.
+
 ## [0.1.8] - 2026-12-10
 
 ### Added
@@ -84,6 +101,7 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Screenshot questions about anything visible on your screen.
 - Sealed key storage, a per-user installer, and release builds from CI.
 
+[0.1.9]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.9
 [0.1.8]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.8
 [0.1.7]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.7
 [0.1.6]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.6

@@ -65,6 +65,17 @@ fn sess(id: &str, title: &str) -> Session {
 }
 
 #[test]
+fn profile_save_leaves_another_writers_staging_file_alone() {
+    let tmp = TempDataDir::set();
+    let other = tmp.path().with_added_extension("tmp");
+    std::fs::write(&other, "in progress").unwrap();
+    notchbud::write_profile_file(&tmp.path(), b"complete").unwrap();
+    assert_eq!(std::fs::read(tmp.path()).unwrap(), b"complete");
+    assert_eq!(std::fs::read(other).unwrap(), b"in progress");
+    assert_eq!(std::fs::read_dir(&tmp.dir).unwrap().count(), 2);
+}
+
+#[test]
 fn missing_file_loads_empty() {
     let _tmp = TempDataDir::set();
     assert!(sessions::load_sessions().is_empty());

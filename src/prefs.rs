@@ -224,34 +224,28 @@ pub fn sanitize_display_name(raw: &str) -> String {
         .chars()
         .filter(|c| !c.is_control())
         .take(DISPLAY_NAME_MAX)
-        .collect::<String>();
-    capitalize_words(clean.trim())
-}
-
-/// First letter of every word in caps, everything else untouched.
-/// Words start after whitespace, hyphens, and apostrophes.
-fn capitalize_words(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+        .skip_while(|c| c.is_whitespace());
+    let mut out = String::with_capacity(DISPLAY_NAME_MAX);
+    let mut remaining = DISPLAY_NAME_MAX;
     let mut head = true;
-    for ch in s.chars() {
-        if ch.is_whitespace() {
-            head = true;
-            out.push(ch);
-        } else if head && ch.is_alphabetic() {
-            // Uppercase the head only (some lowercases expand, e.g. ß->SS).
-            let mut up = ch.to_uppercase();
-            out.push(up.next().unwrap_or(ch));
-            out.extend(up);
-            head = false;
-        } else {
-            if ch == '-' || ch == '\'' || ch == '\u{2019}' {
-                head = true;
-            } else {
-                head = false;
-            }
-            out.push(ch);
+    for ch in clean {
+        if remaining == 0 {
+            break;
         }
+        if head && ch.is_alphabetic() {
+            let upper = ch.to_uppercase();
+            if upper.len() > remaining {
+                break;
+            }
+            remaining -= upper.len();
+            out.extend(upper);
+        } else {
+            out.push(ch);
+            remaining -= 1;
+        }
+        head = ch.is_whitespace() || matches!(ch, '-' | '\'' | '’');
     }
+    out.truncate(out.trim_end().len());
     out
 }
 
@@ -271,12 +265,7 @@ pub fn save_display_name(raw: &str) -> String {
         return String::new();
     }
     if let Some(path) = display_name_path() {
-        if std::fs::create_dir_all(path.parent().unwrap()).is_ok() {
-            let tmp = path.with_extension("txt.tmp");
-            if std::fs::write(&tmp, clean.as_bytes()).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
+        let _ = notchbud::write_profile_file(&path, clean.as_bytes());
     }
     clean
 }
@@ -293,7 +282,7 @@ mod tests {
             windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "identity lookup failed",)
         )));
         // cargo test runs as an unpackaged exe on Windows CI.
-        assert_eq!(is_packaged().unwrap(), false);
+        assert!(!is_packaged().unwrap());
         assert!(github_updates_allowed());
     }
 
@@ -335,6 +324,17 @@ mod tests {
             inner.len() > 4 && (inner.as_bytes()[1] == b':' || inner.starts_with(r"\\")),
             "must be absolute: {cmd}"
         );
+    }
+
+    #[test]
+    fn display_name_keeps_only_complete_uppercase_expansions() {
+        let prefix = "É".repeat(DISPLAY_NAME_MAX - 3);
+        assert_eq!(
+            sanitize_display_name(&format!("{prefix} ßx")),
+            format!("{prefix} SS")
+        );
+        let prefix = "É".repeat(DISPLAY_NAME_MAX - 2);
+        assert_eq!(sanitize_display_name(&format!("{prefix} ß")), prefix);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::io::BufRead;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -34,10 +35,14 @@ pub(super) fn summary_system_message(max_completion_tokens: usize) -> String {
     format!("{SUMMARY_PROMPT} Use at most {words} words.")
 }
 
-fn completion_agent() -> Agent {
+// Reuse connections within each timeout policy. Credentials belong to the request.
+static TITLES: LazyLock<Agent> = LazyLock::new(|| completion_agent(20));
+static CHAT: LazyLock<Agent> = LazyLock::new(|| completion_agent(90));
+
+fn completion_agent(read_seconds: u64) -> Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(read_seconds))
         .user_agent(USER_AGENT)
         .redirects(0)
         .build()
@@ -74,7 +79,7 @@ pub fn fetch_title(
         return None;
     }
     let raw = fetch_completion(
-        &completion_agent(),
+        &TITLES,
         connection,
         session_id,
         completion_body(connection, model, messages, 512),
@@ -88,17 +93,13 @@ pub fn fetch_title(
     if line.is_empty() {
         return None;
     }
-    let words: Vec<&str> = line.split_whitespace().take(5).collect();
-    let mut out = words.join(" ");
-    out = out.trim_end_matches('.').trim().to_owned();
-    if out.chars().count() > 60 {
-        out = out.chars().take(60).collect();
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    let words = line
+        .split_whitespace()
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let title = words.trim_end_matches('.').trim();
+    (!title.is_empty()).then(|| title.chars().take(60).collect())
 }
 
 pub fn fetch_summary(
@@ -110,7 +111,7 @@ pub fn fetch_summary(
     max_completion_tokens: usize,
 ) -> Result<String, String> {
     fetch_completion(
-        &chat_agent(),
+        &CHAT,
         connection,
         session_id,
         summary_body(
@@ -189,7 +190,8 @@ fn completion_body(
     messages: Vec<Value>,
     max_completion_tokens: usize,
 ) -> Value {
-    let mut body = json!({"model": model, "messages": messages, "stream": false});
+    let mut body = json!({"model": model, "stream": false});
+    body["messages"] = Value::Array(messages);
     body[completion_limit_field(connection, model)] = json!(max_completion_tokens);
     body
 }
@@ -213,24 +215,19 @@ pub enum Role {
 
 impl Role {
     pub fn code(&self) -> u8 {
-        match self {
-            Role::User => 0,
-            Role::Assistant => 1,
-        }
+        *self as u8
     }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        [Self::User, Self::Assistant].get(code as usize).copied()
+    }
+
     /// Wire string for history JSON and the chat body ("user"/"assistant").
     /// Single source so `ui_state` and `chat_body` can't drift apart.
     pub fn as_str(&self) -> &'static str {
         match self {
             Role::User => "user",
             Role::Assistant => "assistant",
-        }
-    }
-    pub fn from_code(c: u8) -> Option<Role> {
-        match c {
-            0 => Some(Role::User),
-            1 => Some(Role::Assistant),
-            _ => None,
         }
     }
 }
@@ -245,15 +242,6 @@ pub enum StreamEvent {
     Delta(String),
     Done,
     Error(String),
-}
-
-fn chat_agent() -> Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(90))
-        .user_agent(USER_AGENT)
-        .redirects(0)
-        .build()
 }
 
 fn is_gpt_oss(model: &str) -> bool {
@@ -311,11 +299,8 @@ pub fn chat_body_for_provider(
             "content": m.text,
         }));
     }
-    let mut body = json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-    });
+    let mut body = json!({"model": model, "stream": true});
+    body["messages"] = Value::Array(messages);
     // Groq hosts browser search for GPT-OSS and streams back the final answer.
     if groq && is_gpt_oss(model) {
         body["tools"] = json!([{"type": "browser_search"}]);
@@ -478,31 +463,22 @@ fn opencode_session_header(connection: &ApiKey, session_id: &str) -> Option<Stri
 fn is_reasoning_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     ["o1", "o3", "o4", "gpt-5"].iter().any(|prefix| {
-        model == *prefix
-            || model.starts_with(&format!("{prefix}-"))
-            || model.starts_with(&format!("{prefix}/"))
-    })
-}
-
-/// Azure v1 hosts accept `max_completion_tokens` even when a reasoning
-/// deployment has an arbitrary name.
-fn is_azure_openai(connection: &ApiKey) -> bool {
-    url::Url::parse(connection.base_url()).is_ok_and(|url| {
-        url.host_str().is_some_and(|host| {
-            let host = host.to_ascii_lowercase();
-            host.ends_with(".openai.azure.com") || host.ends_with(".cognitiveservices.azure.com")
-        })
+        model
+            .strip_prefix(prefix)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['-', '/']))
     })
 }
 
 fn completion_limit_field(connection: &ApiKey, model: &str) -> &'static str {
-    let openai = url::Url::parse(connection.base_url())
-        .is_ok_and(|url| url.host_str() == Some("api.openai.com"));
-    if connection.is_custom()
-        && !openai
-        && !is_azure_openai(connection)
-        && !is_reasoning_model(model)
-    {
+    // Azure deployments can use arbitrary model names.
+    let openai = url::Url::parse(connection.base_url()).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            host == "api.openai.com"
+                || host.ends_with(".openai.azure.com")
+                || host.ends_with(".cognitiveservices.azure.com")
+        })
+    });
+    if connection.is_custom() && !openai && !is_reasoning_model(model) {
         "max_tokens"
     } else {
         "max_completion_tokens"
@@ -523,8 +499,7 @@ pub fn stream_chat(
     on: impl FnMut(StreamEvent) -> bool,
 ) -> Result<(), String> {
     let custom = connection.is_custom();
-    let agent = chat_agent();
-    let req = completion_request(&agent, connection, "text/event-stream", session_id);
+    let req = completion_request(&CHAT, connection, "text/event-stream", session_id);
     let mut body = chat_body_for_provider(model, history, summary, image, !custom);
     body[completion_limit_field(connection, model)] = json!(max_completion_tokens);
     let resp = send_chat_request(connection, req, body)?;

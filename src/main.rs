@@ -11,6 +11,7 @@
 // Debug builds keep the console so the [notchbud] log lines stay visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use notchbud::island_web::post_worker_payload;
 use notchbud::{connector, island_web, render, sessions, shot, state, updater};
 
 mod prefs;
@@ -83,19 +84,18 @@ const KEY_DOWN: usize = 0x110013;
 const CHAT_DELTA: usize = 0; // *Box<(u32, String)> (turn gen, delta)
 const CHAT_DONE: usize = 1; // turn generation as LPARAM
 const CHAT_ERROR: usize = 2; // *Box<(u32, String)> (turn gen, error)
-const CHAT_CONNECTED: usize = 3; // *ApiKey
+const CHAT_CONNECTED: usize = 3; // *KeyCheck
+type KeyCheck = (
+    u32,
+    std::result::Result<connector::auth::ApiKey, connector::auth::AuthError>,
+);
 const CHAT_MODEL: usize = 5; // *(u32, String) (response id, resolved model)
 const CHAT_SIGNED_OUT: usize = 6; // *(u32, String) (response id, terminal auth failure)
-                                  // Startup verification results (carry the verify generation so a stale
-                                  // check can't resurrect creds or clobber a disconnect).
-const CHAT_VERIFY_OK: usize = 7; // *(u32, ApiKey)
-const CHAT_VERIFY_OUT: usize = 8; // *(u32, String) (terminal: key revoked)
-const CHAT_VERIFY_ERR: usize = 9; // *(u32, String) (transient: keep any live stream)
-                                  // Groq-titled label for a session (session_id, title); stale ids are ignored.
+const CHAT_VERIFY: usize = 7; // *KeyCheck, startup only
 const CHAT_TITLE: usize = 10; // *Box<(String, String)>
                               // Screenshot captured for the prompt (data URL); attaches as pendingImage.
-const CHAT_SHOT: usize = 11; // *Box<String>
-const CHAT_KEY_ERROR: usize = 12; // *(u32, String), API-key validation only
+const CHAT_SHOT: usize = 11; // *ShotReply
+type ShotReply = (u32, Option<(String, String)>);
 const CHAT_CATALOG: usize = 13; // *CatalogReply, below
 const CHAT_CONTEXT_COMPACTING: usize = 14; // turn generation as LPARAM
 const CHAT_CONTEXT_READY: usize = 15; // *ContextReady
@@ -123,10 +123,8 @@ const UPDATE_STATUS: usize = 1; // *Box<String>
 const UPDATE_DONE: usize = 2; // *Box<String> (installer path, launch+quit)
 
 static ISLAND_ACTIVE: AtomicBool = AtomicBool::new(false); // hook gate: island expanded
-static VERIFY_GEN: AtomicU32 = AtomicU32::new(0); // startup key-check generation
 static TURN_GEN: AtomicU32 = AtomicU32::new(0); // unique response id (not a global cancellation gate)
 static UPDATE_GEN: AtomicU32 = AtomicU32::new(0); // manual update-check generation
-static CATALOG_GEN: AtomicU32 = AtomicU32::new(0); // custom model-catalog generation
 static HOOK_HWND: AtomicIsize = AtomicIsize::new(0); // where the hook posts
 static KEYHOOK: AtomicIsize = AtomicIsize::new(0); // hook handle (unhook on quit)
 
@@ -337,7 +335,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         } else {
             // Plain typing only: system chords and Ctrl chords are handled
             // above, so reaching here means no modifier that reroutes.
-            let vk = kb.vkCode as u32;
+            let vk = kb.vkCode;
             // Arrows yield no text (ToUnicode finds nothing), so without an
             // explicit code they fall through to the app behind the island
             // and the caret never moves. They ride distinct non-Unicode
@@ -519,7 +517,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 handle_update_msg(app, wparam, lparam);
                 LRESULT(0)
             } else if msg == WM_KEY {
-                handle_chat_key(wparam.0);
+                handle_chat_key(app, wparam.0);
                 LRESULT(0)
             } else if msg == island_web::WM_WEBMSG {
                 handle_webmsg(app, lparam);
@@ -665,11 +663,25 @@ fn archive_current(app: &mut state::App) {
     sessions::save_sessions(&app.sessions);
 }
 
-/// Drop the camera attachment (full image + thumb) after send, remove,
-/// or session switch. One place so the pair can't half-clear.
+/// Invalidate workers on removal, replacement or session switch.
 fn clear_shot(app: &mut state::App) {
-    app.pending_image.clear();
-    app.pending_thumb.clear();
+    app.shot_gen = app.shot_gen.wrapping_add(1);
+    app.shot_loading = false;
+    app.shot_failed = false;
+    app.pending_image = String::new();
+    app.pending_thumb = String::new();
+}
+
+fn start_shot(app: &mut state::App, source: shot::Source) {
+    clear_shot(app);
+    app.shot_loading = true;
+    push_web(app);
+    let gen = app.shot_gen;
+    let hwnd = app.hwnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let result: ShotReply = (gen, source.prepare());
+        post_worker_payload(HWND(hwnd as *mut _), WM_CHAT, CHAT_SHOT, result);
+    });
 }
 
 /// Start a blank session (history cleared, fresh id). The previous turns
@@ -736,9 +748,14 @@ fn mark_current_read(app: &mut state::App) {
 
 /// DONE and ERROR both save the response to its own chat, never the selected one.
 fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
-    let Some(mut reply) = app.replies.remove(&turn) else {
-        return;
-    };
+    if let Some(reply) = app.replies.remove(&turn) {
+        record_reply(app, reply, error);
+        sessions::save_sessions(&app.sessions);
+        push_web(app);
+    }
+}
+
+fn record_reply(app: &mut state::App, mut reply: state::PendingReply, error: Option<String>) {
     let visible = viewing_chat(app, &reply.session_id);
     let exhausted = error.as_deref() == Some(NO_EXTRA_OUTPUT_MSG);
     let output_limited = if error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG) {
@@ -775,12 +792,8 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
             reply.chat.push_history(state::Role::Assistant, text);
         }
     }
-    let title = app
-        .sessions
-        .iter()
-        .find(|s| s.id == reply.session_id)
-        .map(|s| s.title.as_str())
-        .unwrap_or_default();
+    let previous = app.sessions.iter().find(|s| s.id == reply.session_id);
+    let title = previous.map_or("", |s| s.title.as_str());
     let mut saved = sessions::snapshot(&reply.session_id, title, &reply.chat.history);
     saved.unread = !visible;
     saved.error = error.clone();
@@ -789,14 +802,10 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
     let summary = if error.is_none() {
         reply.chat.context_summary
     } else {
-        app.sessions
-            .iter()
-            .find(|s| s.id == reply.session_id)
-            .and_then(|s| s.context_summary.clone())
+        previous.and_then(|s| s.context_summary.clone())
     };
     saved.context_summary = summary.clone();
     sessions::upsert(&mut app.sessions, saved);
-    sessions::save_sessions(&app.sessions);
     if app.session_id == reply.session_id {
         app.chat.history = reply.chat.history;
         app.chat.stream.clear();
@@ -808,39 +817,18 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
         app.chat.retryable = retryable;
         app.chat.output_limited = output_limited;
     }
-    push_web(app);
 }
 
-/// Disconnect and auth failure each cancel all workers.
+/// Publish once after the whole batch, without intermediate page renders.
 fn stop_replies(app: &mut state::App, reason: &str) {
-    let turns: Vec<u32> = app.replies.keys().copied().collect();
-    for turn in turns {
-        app.replies[&turn].cancel.store(true, Ordering::Release);
-        finish_reply(app, turn, Some(reason.to_owned()));
+    if app.replies.is_empty() {
+        return;
     }
-}
-
-/// Post an owned payload for the receiving handler to reclaim.
-unsafe fn post_worker_payload<T: Send + 'static>(
-    hwnd: HWND,
-    message: u32,
-    kind: usize,
-    payload: T,
-) {
-    // Callers must use the payload type expected by this message handler.
-    let payload = Box::into_raw(Box::new(payload));
-    if PostMessageW(Some(hwnd), message, WPARAM(kind), LPARAM(payload as isize)).is_err() {
-        // A failed post transfers no ownership to the receiving handler.
-        drop(Box::from_raw(payload));
+    for reply in std::mem::take(&mut app.replies).into_values() {
+        reply.cancel.store(true, Ordering::Release);
+        record_reply(app, reply, Some(reason.to_owned()));
     }
-}
-
-/// One web intent string field. Missing/non-string reads as "".
-fn web_str(v: &serde_json::Value, key: &str) -> String {
-    v.get(key)
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string()
+    sessions::save_sessions(&app.sessions);
 }
 
 fn disconnect(app: &mut state::App) {
@@ -850,25 +838,13 @@ fn disconnect(app: &mut state::App) {
     // A pending startup check must not resurrect creds or clobber this
     // state when it lands — invalidate its generation and drop the
     // in-progress flag so the island falls back to the key prompt.
-    VERIFY_GEN.fetch_add(1, Ordering::Relaxed);
-    app.chat.signing_in = false;
-    app.chat.notice = None;
+    app.key_gen = app.key_gen.wrapping_add(1);
+    app.catalog_gen = app.catalog_gen.wrapping_add(1);
     app.connection_editing = false;
-    reset_catalog(app);
-    app.chat.tokens = None;
-    app.chat.model = None;
-    app.chat.streaming = false;
-    app.chat.context_summary = None;
-    app.chat.context_compacting = false;
-    app.chat.context_usage = None;
-    app.chat.stream.clear();
-    app.chat.history.clear();
+    app.chat = state::Chat::default();
     app.session_id.clear();
     app.session_title.clear();
     clear_shot(app);
-    app.chat.error = None;
-    app.chat.retryable = false;
-    app.chat.output_limited = None;
     // Back to the base auth step (signin), never a stale settings page.
     app.close_overlay();
     push_web(app);
@@ -880,42 +856,32 @@ fn save_api_key(app: &mut state::App, raw_key: &str) {
     if app.chat.signing_in {
         return;
     }
-    let key = raw_key.trim().to_owned();
-    let Some(api_key) = connector::auth::ApiKey::new(&key) else {
+    let Some(api_key) = connector::auth::ApiKey::new(raw_key) else {
         app.chat.error =
             Some("That doesn't look like a Groq API key (it starts with gsk_).".into());
         app.chat.notice = None;
         push_web(app);
         return;
     };
+    check_key(app, api_key, CHAT_CONNECTED);
+}
+
+fn check_key(app: &mut state::App, key: connector::auth::ApiKey, kind: usize) {
+    app.key_gen = app.key_gen.wrapping_add(1);
+    let gen = app.key_gen;
     app.chat.signing_in = true;
     app.chat.error = None;
-    app.chat.notice = Some("Checking key…".into());
+    app.chat.notice = (kind == CHAT_CONNECTED).then(|| "Checking key…".into());
     push_web(app);
     let hwnd = app.hwnd.0 as isize;
-    // Tag the validation result with the current turn so a chat started
-    // meanwhile (which bumps the generation) isn't killed by its ERROR.
-    let vturn = TURN_GEN.load(Ordering::Relaxed);
     std::thread::spawn(move || unsafe {
-        let hwnd_raw = HWND(hwnd as *mut _);
-        let fail = |m: String| {
-            post_worker_payload(hwnd_raw, WM_CHAT, CHAT_KEY_ERROR, (vturn, m));
-        };
-        if let Err(e) = connector::auth::validate_api_key(&api_key.key) {
-            fail(e.msg);
-            return;
-        }
-        if let Err(e) = connector::auth::save_api_key(&api_key) {
-            eprintln!("[notchbud] API key could not be saved ({e})");
-            fail("The key could not be saved. Try again.".into());
-            return;
-        }
-        post_worker_payload(hwnd_raw, WM_CHAT, CHAT_CONNECTED, api_key);
+        let result = connector::auth::validate_api_key(&key.key).map(|()| key);
+        post_worker_payload(HWND(hwnd as *mut _), WM_CHAT, kind, (gen, result));
     });
 }
 
 fn reset_catalog(app: &mut state::App) {
-    CATALOG_GEN.fetch_add(1, Ordering::Relaxed);
+    app.catalog_gen = app.catalog_gen.wrapping_add(1);
     app.chat.catalog_models.clear();
     app.chat.catalog_status = None;
     app.chat.catalog_loading = false;
@@ -966,7 +932,7 @@ fn discover_custom_models(app: &mut state::App, base_url: &str, raw_key: &str) {
             return;
         }
     };
-    let gen = CATALOG_GEN.load(Ordering::Relaxed);
+    let gen = app.catalog_gen;
     app.chat.catalog_base_url = draft.base_url().to_owned();
     app.chat.catalog_loading = true;
     app.chat.error = None;
@@ -996,14 +962,21 @@ fn save_custom_connection(app: &mut state::App, base_url: &str, raw_key: &str, m
         push_web(app);
         return;
     }
+    persist_connection(app, connection);
+}
+
+// Commit only on the window thread, after checking that the request still owns the sign-in.
+fn persist_connection(app: &mut state::App, connection: connector::auth::ApiKey) {
     if let Err(error) = connector::auth::save_api_key(&connection) {
-        app.chat.error = Some(format!(
-            "The connection could not be saved ({error}). Try again."
-        ));
+        app.chat.error = Some(if connection.is_custom() {
+            format!("The connection could not be saved ({error}). Try again.")
+        } else {
+            "The key could not be saved. Try again.".into()
+        });
         push_web(app);
         return;
     }
-    VERIFY_GEN.fetch_add(1, Ordering::Relaxed);
+    app.key_gen = app.key_gen.wrapping_add(1);
     app.chat.model = connection.fixed_model().map(str::to_owned);
     app.chat.tokens = Some(connection);
     app.chat.notice = None;
@@ -1013,52 +986,23 @@ fn save_custom_connection(app: &mut state::App, base_url: &str, raw_key: &str, m
     push_web(app);
 }
 
-/// Boot check: a saved key may have been revoked since last run.
-/// Re-validate with the existing catalog check on a worker thread. A dead
-/// key drops to the key entry (SIGNED_OUT); a live one just clears the
-/// "checking" flag (CONNECTED); anything else stays silent (ERROR clears
-/// the flag with no user-visible status — Home never shows boot noise, and
-/// a transient network blip must not claim anything until a real attempt).
 fn verify_saved_key(app: &mut state::App) {
-    let Some(api_key) = app.chat.tokens.clone() else {
-        return; // nothing saved — already on the key entry.
-    };
-    // A custom model is explicit and its catalog is optional: saving the
-    // complete configuration is enough; the first real prompt verifies it.
-    if api_key.is_custom() {
-        return;
+    // Custom endpoints can omit the catalog. The first prompt verifies them.
+    if let Some(key) = app.chat.tokens.as_ref().filter(|key| !key.is_custom()) {
+        check_key(app, key.clone(), CHAT_VERIFY);
     }
-    if app.chat.signing_in || app.chat.streaming {
-        return;
-    }
-    app.chat.signing_in = true;
-    app.chat.error = None;
+}
+
+fn reject_key(app: &mut state::App, error: String) {
+    app.key_gen = app.key_gen.wrapping_add(1);
+    connector::auth::delete_api_key();
+    stop_replies(app, &error);
+    app.chat.tokens = None;
+    app.chat.model = None;
+    app.chat.signing_in = false;
     app.chat.notice = None;
+    app.chat.error = Some(error);
     push_web(app);
-    let gen = VERIFY_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let hwnd = app.hwnd.0 as isize;
-    std::thread::spawn(move || unsafe {
-        let hwnd_raw = HWND(hwnd as *mut _);
-        match connector::auth::validate_api_key(&api_key.key) {
-            Ok(()) => {
-                post_worker_payload(hwnd_raw, WM_CHAT, CHAT_VERIFY_OK, (gen, api_key));
-            }
-            Err(e) if e.expired => {
-                // No delete here: the file goes only in CHAT_VERIFY_OUT,
-                // after its generation check — a stale result must not
-                // delete a key saved after this check ran.
-                post_worker_payload(
-                    hwnd_raw,
-                    WM_CHAT,
-                    CHAT_VERIFY_OUT,
-                    (gen, connector::chat::AUTH_REJECTED_MSG.to_owned()),
-                );
-            }
-            Err(e) => {
-                post_worker_payload(hwnd_raw, WM_CHAT, CHAT_VERIFY_ERR, (gen, e.msg));
-            }
-        }
-    });
 }
 
 // --- unpackaged auto-update: GitHub Releases, Setup exe only ---
@@ -1096,23 +1040,21 @@ fn spawn_update_loop(hwnd: HWND, enabled: bool) -> Option<std::thread::JoinHandl
     }))
 }
 
-/// Open an external URL in the system browser. The island WebView must never
-/// navigate itself (one external click would replace the island page and
-/// deaden every intent until restart), so links go out through here.
-fn open_url_in_browser(url: &str) {
-    use windows::Win32::UI::Shell::ShellExecuteW;
+/// Only for the built-in key page and the downloaded installer.
+fn shell_open(target: &str) -> bool {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let file: Vec<u16> = target.encode_utf16().chain([0]).collect();
     unsafe {
-        let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let mut file: Vec<u16> = url.encode_utf16().collect();
-        file.push(0);
-        let _ = ShellExecuteW(
+        ShellExecuteW(
             None,
-            windows::core::PCWSTR(op.as_ptr()),
-            windows::core::PCWSTR(file.as_ptr()),
+            w!("open"),
+            PCWSTR(file.as_ptr()),
             None,
             None,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
+            SW_SHOWNORMAL,
+        )
+        .0 as isize
+            > 32
     }
 }
 
@@ -1203,26 +1145,7 @@ fn spawn_apply_update(app: &mut state::App) {
 /// launch keeps the app running with a retryable error instead of
 /// vanishing (which reads as a crash).
 fn launch_installer(path: &str) -> bool {
-    // Final native backstop, independent of UI state or worker messages.
-    if !prefs::github_updates_allowed() {
-        return false;
-    }
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    unsafe {
-        let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let mut file: Vec<u16> = path.encode_utf16().collect();
-        file.push(0);
-        ShellExecuteW(
-            None,
-            windows::core::PCWSTR(op.as_ptr()),
-            windows::core::PCWSTR(file.as_ptr()),
-            None,
-            None,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        )
-        .0 as isize
-            > 32
-    }
+    prefs::github_updates_allowed() && shell_open(path)
 }
 
 fn handle_update_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
@@ -1277,42 +1200,70 @@ fn handle_update_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
-/// Read Unicode text off the clipboard (for hook paste injection).
-fn get_clipboard_text() -> Option<String> {
+enum Paste {
+    Text(String),
+    Image(shot::Source),
+}
+
+/// Copy only the selected format while the clipboard is open. Decoding
+/// and scaling happen after releasing the clipboard, on the shot worker.
+fn read_clipboard(allow_image: bool) -> Option<Paste> {
     use windows::Win32::Foundation::HGLOBAL;
-    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, GetPriorityClipboardFormat, OpenClipboard,
+        RegisterClipboardFormatW,
+    };
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_DIB: u32 = 8;
+    const CF_UNICODETEXT: u32 = 13;
+    const CF_DIBV5: u32 = 17;
     unsafe {
-        if OpenClipboard(None).is_err() {
-            return None;
-        }
-        let text = (|| {
-            let h = GetClipboardData(13 /* CF_UNICODETEXT */).ok()?;
-            let p = GlobalLock(HGLOBAL(h.0)) as *const u16;
+        OpenClipboard(None).ok()?;
+        let paste = (|| {
+            let format = if allow_image {
+                let png = RegisterClipboardFormatW(w!("PNG"));
+                let mime = RegisterClipboardFormatW(w!("image/png"));
+                GetPriorityClipboardFormat(&[png, mime, CF_DIB, CF_DIBV5, CF_UNICODETEXT]) as u32
+            } else {
+                CF_UNICODETEXT
+            };
+            if format == 0 || format == u32::MAX {
+                return None;
+            }
+            let h = HGLOBAL(GetClipboardData(format).ok()?.0);
+            let size = GlobalSize(h);
+            let p = GlobalLock(h);
             if p.is_null() {
                 return None;
             }
-            // Bound the NUL scan by the allocation size so a malformed
-            // block without a terminator can't read out of bounds.
-            let max = (GlobalSize(HGLOBAL(h.0)) / 2).min(1 << 20);
-            let mut len = 0usize;
-            while len < max && *p.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(p, len);
-            let s = String::from_utf16(slice).ok();
-            let _ = GlobalUnlock(HGLOBAL(h.0));
-            s
+            let value = if format == CF_UNICODETEXT {
+                let units = std::slice::from_raw_parts(p.cast::<u16>(), (size / 2).min(1 << 20));
+                let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+                String::from_utf16(&units[..end]).ok().map(Paste::Text)
+            } else {
+                // An oversized block follows the same error path as a corrupt image.
+                let bytes = if size <= shot::MAX_CLIP_BYTES {
+                    std::slice::from_raw_parts(p.cast::<u8>(), size).to_vec()
+                } else {
+                    Vec::new()
+                };
+                Some(Paste::Image(match format {
+                    CF_DIB | CF_DIBV5 => shot::Source::Dib(bytes),
+                    _ => shot::Source::Png(bytes),
+                }))
+            };
+            let _ = GlobalUnlock(h);
+            value
         })();
         let _ = CloseClipboard();
-        text
+        paste
     }
 }
 
 /// WM_KEY from the hook: the page owns editing, so forward printable keys
 /// and shortcuts straight into it. Typing stays live while a stream runs
 /// (type-ahead: send still waits for DONE), so nothing typed is lost.
-fn handle_chat_key(code: usize) {
+fn handle_chat_key(app: &mut state::App, code: usize) {
     // Hook code -> page shortcut. Lookup, not a branch chain.
     const KEY_SHORTCUTS: [(usize, &str); 3] = [
         (KEY_COPY, "copy"),
@@ -1324,7 +1275,11 @@ fn handle_chat_key(code: usize) {
         return;
     }
     if code == KEY_PASTE {
-        paste_into_page();
+        match read_clipboard(app.can_attach_image()) {
+            Some(Paste::Image(source)) => start_shot(app, source),
+            Some(Paste::Text(text)) => island_web::forward_paste(&text),
+            None => island_web::forward_shortcut("paste"),
+        }
         return;
     }
     if code == VK_BACK.0 as usize
@@ -1342,20 +1297,6 @@ fn handle_chat_key(code: usize) {
     }
 }
 
-/// Paste without focus: read the clipboard in Rust and inject it through
-/// the same key path as physical typing (each page field applies its own cap).
-fn paste_into_page() {
-    if let Some(clip) = get_clipboard_text() {
-        // Filtered chars are always printable Unicode scalars, so every
-        // value fits the page's key range — forward directly.
-        for ch in clip.chars().filter(|c| !c.is_control()).take(2048) {
-            island_web::forward_key(ch as u32 as usize);
-        }
-    } else {
-        island_web::forward_shortcut("paste");
-    }
-}
-
 /// WM_WEBMSG from the page: nav / save_key / open_keys / disconnect /
 /// submit / mouseleave intents.
 fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
@@ -1367,20 +1308,13 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             return;
         }
     };
-    match v.get("type").and_then(|t| t.as_str()) {
-        Some("open_keys") => open_url_in_browser(GROQ_KEYS_URL),
-        Some("save_key") => {
-            let key = web_str(&v, "key");
-            save_api_key(app, &key);
+    let field = |name: &str| v[name].as_str().unwrap_or_default();
+    match v["type"].as_str() {
+        Some("open_keys") => {
+            shell_open(GROQ_KEYS_URL);
         }
-        Some("signin") => {
-            // New page posts save_key with the key; an old cached page may
-            // post a bare signin — accept an optional key either way.
-            let key = web_str(&v, "key");
-            if !key.trim().is_empty() {
-                save_api_key(app, &key);
-            }
-        }
+        Some("save_key") => save_api_key(app, field("key")),
+        Some("signin") if !field("key").trim().is_empty() => save_api_key(app, field("key")),
         Some("edit_connection") => {
             app.connection_editing = true;
             app.chat.error = None;
@@ -1388,21 +1322,12 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             app.close_overlay();
             push_web(app);
         }
-        Some("discover_custom") => {
-            discover_custom_models(app, &web_str(&v, "baseUrl"), &web_str(&v, "key"));
-        }
+        Some("discover_custom") => discover_custom_models(app, field("baseUrl"), field("key")),
         Some("save_custom") => {
-            save_custom_connection(
-                app,
-                &web_str(&v, "baseUrl"),
-                &web_str(&v, "key"),
-                &web_str(&v, "model"),
-            );
+            save_custom_connection(app, field("baseUrl"), field("key"), field("model"))
         }
         Some("cancel_signin") => {
-            // Cancel must also swallow the worker's late result: the
-            // CONNECTED/ERROR it already posted is ignored (signing_in
-            // gate) instead of signing in anyway.
+            app.key_gen = app.key_gen.wrapping_add(1);
             app.chat.signing_in = false;
             app.chat.notice = None;
             app.chat.error = None;
@@ -1413,8 +1338,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
         Some("save_name") => {
             // "What should we call you?" (Home prompt + Settings edit).
             // Plain-text local profile, not key-bound: disconnects keep it.
-            let raw = web_str(&v, "name");
-            let clean = prefs::save_display_name(&raw);
+            let clean = prefs::save_display_name(field("name"));
             if !clean.is_empty() {
                 app.display_name = clean;
                 app.rename = false;
@@ -1444,7 +1368,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             // Chats page: jump back into a saved session. The live turns
             // are archived first so nothing is lost. An unknown id is a
             // no-op: it must not cancel the live stream or archive.
-            let id = web_str(&v, "id");
+            let id = field("id");
             if id.trim().is_empty() {
                 return;
             }
@@ -1452,59 +1376,51 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 return;
             }
             archive_current(app);
-            let saved = app.sessions.iter().find(|s| s.id == id).unwrap().clone();
-            app.chat.history.clear();
-            for m in &saved.messages {
-                let role = if m.role == "assistant" {
-                    state::Role::Assistant
-                } else {
-                    state::Role::User
-                };
-                app.chat.push_history(role, m.text.clone());
-            }
-            app.chat.stream.clear();
-            app.chat.streaming = false;
-            app.chat.context_summary = saved.context_summary;
-            app.chat.context_compacting = false;
-            app.chat.context_usage = None;
-            app.chat.error = saved.error;
-            app.chat.retryable = saved.retryable;
-            app.chat.output_limited = saved.output_limited.or_else(|| {
-                // Older records kept the output-limit error but had no token count.
-                (app.chat.retryable
-                    && app.chat.error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG))
-                .then_some(0)
-            });
+            // Archiving can evict the oldest item from a full list.
+            let Some(saved) = app.sessions.iter().find(|s| s.id == id) else {
+                return;
+            };
+            app.chat.context_summary.clone_from(&saved.context_summary);
             if let Some(reply) = app.replies.values().find(|r| r.session_id == id) {
-                app.chat.history = reply.chat.history.clone();
-                app.chat.stream = reply.chat.stream.clone();
+                app.chat.history.clone_from(&reply.chat.history);
+                app.chat.stream.clone_from(&reply.chat.stream);
                 app.chat.streaming = true;
                 app.chat.context_compacting = reply.chat.context_compacting;
                 app.chat.context_usage = reply.chat.context_usage;
                 app.chat.error = None;
                 app.chat.retryable = false;
                 app.chat.output_limited = None;
+            } else {
+                app.chat.history.clear();
+                for m in &saved.messages {
+                    let role = if m.role == "assistant" {
+                        state::Role::Assistant
+                    } else {
+                        state::Role::User
+                    };
+                    app.chat.push_history(role, m.text.clone());
+                }
+                app.chat.stream.clear();
+                app.chat.streaming = false;
+                app.chat.context_compacting = false;
+                app.chat.context_usage = None;
+                app.chat.error.clone_from(&saved.error);
+                app.chat.retryable = saved.retryable;
+                app.chat.output_limited = saved.output_limited.or_else(|| {
+                    // Older records kept the error without its token count.
+                    (saved.retryable
+                        && saved.error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG))
+                    .then_some(0)
+                });
             }
-            app.session_id = saved.id;
-            app.session_title = saved.title;
+            app.session_id.clone_from(&saved.id);
+            app.session_title.clone_from(&saved.title);
             app.chat.notice = None;
             clear_shot(app);
             app.close_overlay();
             push_web(app);
         }
-        Some("take_shot") => {
-            // Camera button: capture the screen on a worker thread (GDI +
-            // WIC take ~100ms — never stall the window pump). The result
-            // lands via CHAT_SHOT and previews in the prompt.
-            let hwnd = app.hwnd.0 as isize;
-            std::thread::spawn(move || unsafe {
-                let hwnd_raw = HWND(hwnd as *mut _);
-                // Empty pair = failure (the CHAT_SHOT arm reports it
-                // without touching any live stream).
-                let urls = shot::capture_shot().unwrap_or_default();
-                post_worker_payload(hwnd_raw, WM_CHAT, CHAT_SHOT, urls);
-            });
-        }
+        Some("take_shot") if app.can_attach_image() => start_shot(app, shot::Source::Screen),
         Some("clear_shot") => {
             // Preview remove: drop the attachment, hide the preview.
             clear_shot(app);
@@ -1513,9 +1429,9 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
         Some("ask_delete") => {
             // Chats row trash: pop the confirm page for a stored session.
             // Unknown ids are ignored — the confirm page is unreachable then.
-            let id = web_str(&v, "id");
+            let id = field("id");
             if app.sessions.iter().any(|s| s.id == id) {
-                app.pending_delete = id;
+                app.pending_delete = id.to_owned();
                 app.overlay = state::Overlay::ConfirmDelete;
                 push_web(app);
             }
@@ -1525,7 +1441,7 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             // list. When the deleted row is the live session, its working
             // copy dies with it (no re-archive — that would resurrect it).
             if !app.pending_delete.trim().is_empty() {
-                let doomed = app.pending_delete.clone();
+                let doomed = std::mem::take(&mut app.pending_delete);
                 app.replies.retain(|_, reply| {
                     if reply.session_id == doomed {
                         reply.cancel.store(true, Ordering::Release);
@@ -1539,7 +1455,6 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 if app.session_id == doomed {
                     begin_session(app);
                 }
-                app.pending_delete.clear();
             }
             app.overlay = state::Overlay::Chats;
             push_web(app);
@@ -1551,18 +1466,14 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             push_web(app);
         }
         Some("nav") => {
-            let target = v.get("target").and_then(|t| t.as_str()).unwrap_or("back");
-            app.navigate(target);
+            app.navigate(field("target"));
             push_web(app);
         }
         Some("back") => {
             app.close_overlay();
             push_web(app);
         }
-        Some("submit") => {
-            let text = web_str(&v, "text");
-            submit_chat(app, &text);
-        }
+        Some("submit") => submit_chat(app, field("text"), v["id"].as_u64().unwrap_or_default()),
         Some("retry_chat") => {
             if !app.chat.streaming && app.chat.retryable {
                 if let Some(connection) = app.chat.tokens.clone() {
@@ -1612,40 +1523,37 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
 }
 
 /// Save the new user turn before starting its response.
-fn submit_chat(app: &mut state::App, raw: &str) {
-    let text = raw.trim().to_string();
-    if text.is_empty() {
-        return;
-    }
-    let Some(api_key) = app.chat.tokens.clone() else {
+fn submit_chat(app: &mut state::App, raw: &str, id: u64) {
+    let text = raw.trim();
+    let ready = !text.is_empty() && !app.shot_loading && !app.chat.streaming;
+    let Some(api_key) = app.chat.tokens.as_ref().filter(|_| ready).cloned() else {
+        app.submit_ack = Some((id, false));
+        push_web(app);
         return;
     };
-    if app.chat.streaming {
-        return;
-    }
+    let text = text.to_owned();
     // First turn of a blank island starts a session id up front so the
     // title worker can attach to it.
     if app.session_id.trim().is_empty() {
         app.session_id = sessions::new_id();
     }
-    // The camera shot (if any) rides this turn only, then clears: the full
+    app.shot_failed = false;
+    // The attachment (if any) rides this turn only, then clears: the full
     // image goes to the model, the thumb stays on the history turn above
     // the bubble. Archive still stores text only.
-    let shot = if app.pending_image.trim().is_empty() {
-        None
-    } else {
-        Some((
-            std::mem::take(&mut app.pending_image),
+    let shot =
+        (!app.pending_image.trim().is_empty()).then(|| std::mem::take(&mut app.pending_image));
+    if shot.is_some() {
+        app.chat.push_history_image(
+            state::Role::User,
+            text,
             std::mem::take(&mut app.pending_thumb),
-        ))
-    };
-    if let Some((_, thumb)) = &shot {
-        app.chat
-            .push_history_image(state::Role::User, text, thumb.clone());
+        );
     } else {
         app.chat.push_history(state::Role::User, text);
     }
-    spawn_chat_reply(app, api_key, shot.map(|(full, _)| full), false);
+    app.submit_ack = Some((id, true));
+    spawn_chat_reply(app, api_key, shot, false);
 }
 
 fn spawn_chat_reply(
@@ -1686,7 +1594,13 @@ fn spawn_chat_reply(
     push_web(app);
 
     let hwnd = app.hwnd.0 as isize;
-    let history = app.chat.history.clone();
+    // Workers need transcript text only. Thumbnails stay in the UI.
+    let history: Vec<_> = app
+        .chat
+        .history
+        .iter()
+        .map(|(role, text, _)| (*role, text.clone(), None))
+        .collect();
     let previous_summary = app.chat.context_summary.clone();
     let model = app.chat.model.clone();
     std::thread::spawn(move || unsafe {
@@ -1741,6 +1655,7 @@ fn spawn_chat_reply(
         // The reply as it arrives: after Done this titles the session
         // alongside the user's message (see the title call below).
         let mut reply = String::new();
+        let mut received_text = false;
         // One retry: a project-blocked model (403) falls through to the
         // next catalog model instead of failing the turn.
         let retried = std::cell::Cell::new(false);
@@ -1906,13 +1821,9 @@ fn spawn_chat_reply(
                     output_tokens: plan.output_tokens,
                 },
             );
-            let messages: Vec<_> = plan
-                .turns
-                .iter()
-                .map(|(role, text)| state::Msg {
-                    role: *role,
-                    text: text.clone(),
-                })
+            let messages: Vec<_> = std::mem::take(&mut plan.turns)
+                .into_iter()
+                .map(|(role, text)| state::Msg { role, text })
                 .collect();
             let result = connector::chat::stream_chat(
                 &api_key,
@@ -1927,8 +1838,15 @@ fn spawn_chat_reply(
                         if cancelled() {
                             false
                         } else {
-                            let d = connector::chat::strip_citation_markers(&d);
-                            reply.push_str(&d);
+                            let d = if d.contains('【') {
+                                connector::chat::strip_citation_markers(&d)
+                            } else {
+                                d
+                            };
+                            received_text |= !d.is_empty();
+                            if needs_title {
+                                reply.push_str(&d);
+                            }
                             post_delta(d);
                             true
                         }
@@ -1992,7 +1910,7 @@ fn spawn_chat_reply(
                     break;
                 }
                 Err(m) => {
-                    if reply.is_empty() {
+                    if !received_text {
                         if let Some(next) = fallback(&m, &current) {
                             current = next;
                             continue;
@@ -2040,9 +1958,17 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
                 return;
             };
             reply.chat.stream.push_str(&text);
-            reply.chat.stream = connector::chat::strip_citation_markers(&reply.chat.stream);
+            // Only a closing bracket can complete a citation split across chunks.
+            let closes_marker = text.contains('】');
+            if closes_marker {
+                reply.chat.stream = connector::chat::strip_citation_markers(&reply.chat.stream);
+            }
             if app.session_id == reply.session_id {
-                app.chat.stream = reply.chat.stream.clone();
+                if closes_marker {
+                    app.chat.stream.clone_from(&reply.chat.stream);
+                } else {
+                    app.chat.stream.push_str(&text);
+                }
                 // Networking and accumulation are native; a hidden page need not paint tokens.
                 if viewing_chat(app, &app.session_id) {
                     push_web_stream(app);
@@ -2051,13 +1977,13 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
         }
         CHAT_DONE => finish_reply(app, lparam.0 as u32, None),
         CHAT_SHOT => {
-            // Camera capture landed: preview it in the prompt. A capture
-            // that arrives mid-stream still previews — it attaches to the
-            // NEXT submit, never the live turn. Empty pair = capture failed.
-            let (url, thumb) = unsafe { *Box::from_raw(lparam.0 as *mut (String, String)) };
-            if url.trim().is_empty() {
-                app.chat.error = Some("Couldn't capture the screen.".into());
-            } else {
+            let (gen, shot) = unsafe { *Box::from_raw(lparam.0 as *mut ShotReply) };
+            if gen != app.shot_gen {
+                return;
+            }
+            app.shot_loading = false;
+            app.shot_failed = shot.is_none();
+            if let Some((url, thumb)) = shot {
                 app.pending_image = url;
                 app.pending_thumb = thumb;
             }
@@ -2091,21 +2017,28 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
             sessions::save_sessions(&app.sessions);
             push_web(app);
         }
-        CHAT_ERROR => {
-            let (turn, error) = unsafe { *Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if !app.replies.contains_key(&turn) {
+        CHAT_ERROR | CHAT_SIGNED_OUT | CHAT_MODEL => {
+            let (turn, text) = unsafe { *Box::from_raw(lparam.0 as *mut (u32, String)) };
+            let Some(reply) = app.replies.get(&turn) else {
                 return;
+            };
+            let current = reply.connection == app.chat.tokens;
+            if wparam.0 == CHAT_MODEL {
+                if current {
+                    app.chat.model = Some(text);
+                }
+            } else if current && wparam.0 == CHAT_SIGNED_OUT {
+                reject_key(app, text);
+            } else {
+                if current && text == connector::chat::MODEL_UNAVAILABLE_MSG {
+                    app.chat.model = None;
+                }
+                finish_reply(app, turn, Some(text));
             }
-            let same_connection = app.replies.get(&turn).and_then(|r| r.connection.as_ref())
-                == app.chat.tokens.as_ref();
-            if same_connection && error == connector::chat::MODEL_UNAVAILABLE_MSG {
-                app.chat.model = None;
-            }
-            finish_reply(app, turn, Some(error));
         }
         CHAT_CATALOG => {
             let (gen, result) = unsafe { *Box::from_raw(lparam.0 as *mut CatalogReply) };
-            if gen != CATALOG_GEN.load(Ordering::Relaxed) {
+            if gen != app.catalog_gen {
                 return;
             }
             app.chat.catalog_loading = false;
@@ -2127,100 +2060,26 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
             }
             push_web(app);
         }
-        CHAT_KEY_ERROR => {
-            let (gen, error) = unsafe { *Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if gen != TURN_GEN.load(Ordering::Relaxed) || !app.chat.signing_in {
+        CHAT_CONNECTED | CHAT_VERIFY => {
+            let (gen, result) = unsafe { *Box::from_raw(lparam.0 as *mut KeyCheck) };
+            if gen != app.key_gen || !app.chat.signing_in {
                 return;
             }
-            app.chat.error = Some(error);
             app.chat.signing_in = false;
             app.chat.notice = None;
-            push_web(app);
-        }
-        CHAT_CONNECTED => {
-            let t = unsafe { Box::from_raw(lparam.0 as *mut connector::auth::ApiKey) };
-            if !app.chat.signing_in {
-                return; // stale (cancelled sign-in, later disconnect) — never resurrect
+            match result {
+                Ok(connection) if wparam.0 == CHAT_CONNECTED => persist_connection(app, connection),
+                Err(error) if wparam.0 == CHAT_CONNECTED => {
+                    app.chat.error = Some(error.msg);
+                    push_web(app);
+                }
+                Err(error) if error.expired => {
+                    archive_current(app);
+                    reject_key(app, error.msg);
+                }
+                // Startup verification never replaces a saved key or reports network noise.
+                _ => push_web(app),
             }
-            app.chat.model = t.fixed_model().map(str::to_owned);
-            app.chat.tokens = Some(*t);
-            app.chat.signing_in = false;
-            app.chat.notice = None;
-            app.chat.error = None;
-            app.connection_editing = false;
-            reset_catalog(app);
-            push_web(app);
-        }
-        CHAT_SIGNED_OUT => {
-            let (turn, error) = unsafe { *Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if !app.replies.contains_key(&turn) {
-                return;
-            }
-            let same_connection = app.replies.get(&turn).and_then(|r| r.connection.as_ref())
-                == app.chat.tokens.as_ref();
-            if !same_connection {
-                finish_reply(app, turn, Some(error));
-                return;
-            }
-            VERIFY_GEN.fetch_add(1, Ordering::Relaxed);
-            connector::auth::delete_api_key();
-            stop_replies(app, &error);
-            app.chat.tokens = None;
-            app.chat.model = None;
-            app.chat.signing_in = false;
-            app.chat.notice = None;
-            app.chat.error = Some(error);
-            push_web(app);
-        }
-        CHAT_MODEL => {
-            let (turn, model) = unsafe { *Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if app.replies.contains_key(&turn) {
-                app.chat.model = Some(model);
-            }
-        }
-        CHAT_VERIFY_OK => {
-            let b = unsafe { Box::from_raw(lparam.0 as *mut (u32, connector::auth::ApiKey)) };
-            if b.0 != VERIFY_GEN.load(Ordering::Relaxed) {
-                return; // stale check (e.g. after disconnect) — never resurrect creds
-            }
-            app.chat.tokens = Some(b.1);
-            app.chat.signing_in = false;
-            app.chat.notice = None;
-            app.chat.error = None;
-            push_web(app);
-        }
-        CHAT_VERIFY_OUT => {
-            let b = unsafe { Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if b.0 != VERIFY_GEN.load(Ordering::Relaxed) {
-                return; // stale — disconnect already owns the state
-            }
-            // Current: this check ran on the saved key, so the rejection
-            // deletes it here, not in the worker.
-            connector::auth::delete_api_key();
-            stop_replies(app, &b.1);
-            archive_current(app);
-            app.chat.tokens = None;
-            app.chat.model = None;
-            app.chat.streaming = false;
-            app.chat.stream.clear();
-            app.chat.signing_in = false;
-            app.chat.notice = None;
-            app.chat.error = Some(b.1);
-            push_web(app);
-        }
-        CHAT_VERIFY_ERR => {
-            let b = unsafe { Box::from_raw(lparam.0 as *mut (u32, String)) };
-            if b.0 != VERIFY_GEN.load(Ordering::Relaxed) {
-                return; // stale — leave the newer state alone
-            }
-            // Transient check failure at boot (e.g. network blip): stay
-            // silent so Home never shows boot noise, and never tears down
-            // a chat submitted while the check was pending. The next real
-            // attempt (chat/save_key) surfaces its own error if still failing.
-            app.chat.signing_in = false;
-            app.chat.notice = None;
-            app.chat.error = None;
-            push_web(app);
         }
         _ => {}
     }
@@ -2279,9 +2138,7 @@ fn main() -> Result<()> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
 
         // --- single instance: Local\Notchbud.SingleInstance ---
-        let mut name_wide: Vec<u16> = r"Local\Notchbud.SingleInstance".encode_utf16().collect();
-        name_wide.push(0); // explicit NUL — r"...\0" is a literal backslash-zero
-        let _mutex = CreateMutexW(None, true, windows::core::PCWSTR(name_wide.as_ptr()))?;
+        let _mutex = CreateMutexW(None, true, w!("Local\\Notchbud.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // Tell instead of vanishing: without a tray icon there is no
             // other way to know an older instance is still holding the app.
@@ -2303,32 +2160,25 @@ fn main() -> Result<()> {
         // Cat-logo icon from the exe resources (assets/app.rc, group id 1).
         // Missing resources fall back to null so startup never aborts; the
         // window-creation flow accepts null icon handles.
-        let hicon_big: HICON = LoadImageW(
-            Some(hinstance),
-            PCWSTR(1 as *const u16),
-            IMAGE_ICON,
-            32,
-            32,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|h| HICON(h.0))
-        .unwrap_or_default();
-        let hicon_sm: HICON = LoadImageW(
-            Some(hinstance),
-            PCWSTR(1 as *const u16),
-            IMAGE_ICON,
-            16,
-            16,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|h| HICON(h.0))
-        .unwrap_or_default();
+        let icon = |size| {
+            // MAKEINTRESOURCEW(1) is the group icon in assets/app.rc.
+            LoadImageW(
+                Some(hinstance),
+                PCWSTR(std::ptr::without_provenance(1)),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )
+            .map(|h| HICON(h.0))
+            .unwrap_or_default()
+        };
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance,
-            hIcon: hicon_big,
-            hIconSm: hicon_sm,
+            hIcon: icon(32),
+            hIconSm: icon(16),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: w!("NotchbudWindow"),
             ..Default::default()
@@ -2391,8 +2241,6 @@ fn main() -> Result<()> {
             if !app.expanded {
                 schedule_web_suspend(hwnd);
             }
-        }
-        if let Some(app) = app_from(hwnd) {
             let _ = spawn_update_loop(hwnd, app.github_updates_enabled);
         }
 
@@ -2400,11 +2248,13 @@ fn main() -> Result<()> {
         let mut msg = MSG::default();
         loop {
             let r = GetMessageW(&mut msg, None, 0, 0);
-            if r.0 != 0 {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            } else {
-                break; // WM_QUIT
+            match r.0 {
+                -1 => return Err(windows::core::Error::from_thread()),
+                0 => break,
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
         }
         Ok(())
@@ -2427,7 +2277,7 @@ mod tests {
         unsafe {
             // An invalid, non-null HWND forces posting to fail without a desktop.
             post_worker_payload(
-                HWND(1usize as *mut _),
+                HWND(std::ptr::without_provenance_mut(1)),
                 WM_CHAT,
                 CHAT_DELTA,
                 Payload(dropped.clone()),
@@ -2590,14 +2440,62 @@ mod tests {
     }
 
     #[test]
+    fn preparing_an_attachment_blocks_send_and_failure_stays_out_of_chat() {
+        let mut app = blank_app();
+        app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
+        app.shot_loading = true;
+        handle_webmsg(
+            &mut app,
+            webmsg(r#"{"type":"submit","id":7,"text":"draft"}"#),
+        );
+        assert!(app.chat.history.is_empty());
+        let page: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
+        assert_eq!(
+            page["submitAck"],
+            serde_json::json!({"id":7,"accepted":false})
+        );
+        let result: ShotReply = (app.shot_gen, None);
+        handle_chat_msg(
+            &mut app,
+            WPARAM(CHAT_SHOT),
+            LPARAM(Box::into_raw(Box::new(result)) as isize),
+        );
+        assert!(!app.shot_loading);
+        assert!(app.shot_failed);
+        assert!(app.chat.error.is_none());
+        assert!(app.pending_image.is_empty());
+        clear_shot(&mut app);
+        assert!(!app.shot_failed);
+    }
+
+    #[test]
+    fn session_switch_drops_a_late_screenshot() {
+        let mut app = blank_app();
+        app.shot_loading = true;
+        let pending = Box::into_raw(Box::new((
+            app.shot_gen,
+            Some(("image".to_string(), "thumb".to_string())),
+        )));
+        begin_session(&mut app);
+        assert!(!app.shot_loading);
+        handle_chat_msg(&mut app, WPARAM(CHAT_SHOT), LPARAM(pending as isize));
+        assert!(app.pending_image.is_empty());
+        assert!(app.pending_thumb.is_empty());
+    }
+
+    #[test]
     fn shot_preview_shows_and_clears() {
         // CHAT_SHOT (worker result) previews the data URL; clear_shot
         // drops it. Both push the page state the preview reads.
         let mut app = blank_app();
-        let msg = Box::into_raw(Box::new((
-            "data:image/png;base64,AAA".to_owned(),
-            "data:image/png;base64,BBB".to_owned(),
-        )));
+        let result: ShotReply = (
+            app.shot_gen,
+            Some((
+                "data:image/png;base64,AAA".to_owned(),
+                "data:image/png;base64,BBB".to_owned(),
+            )),
+        );
+        let msg = Box::into_raw(Box::new(result));
         handle_chat_msg(&mut app, WPARAM(CHAT_SHOT), LPARAM(msg as isize));
         assert_eq!(app.pending_image, "data:image/png;base64,AAA");
         assert_eq!(app.pending_thumb, "data:image/png;base64,BBB");
@@ -2726,7 +2624,7 @@ mod tests {
         ] {
             reset_catalog(&mut app);
             app.chat.catalog_loading = true;
-            let gen = CATALOG_GEN.load(Ordering::Relaxed);
+            let gen = app.catalog_gen;
             let payload = Box::into_raw(Box::new((gen, result)));
             handle_chat_msg(&mut app, WPARAM(CHAT_CATALOG), LPARAM(payload as isize));
             let state: serde_json::Value = serde_json::from_str(&app.page_state()).unwrap();
@@ -2778,7 +2676,7 @@ mod tests {
         let mut app = blank_app();
         app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
         app.chat.catalog_base_url = "https://example.com/v1".into();
-        let gen = CATALOG_GEN.load(Ordering::Relaxed);
+        let gen = app.catalog_gen;
         let result: Box<CatalogReply> =
             Box::new((gen, Err(connector::auth::AuthError::new("rejected", true))));
         let result = Box::into_raw(result);
@@ -3003,12 +2901,9 @@ mod tests {
         let mut app = blank_app();
         app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
         app.chat.signing_in = true;
-        let gen = VERIFY_GEN.load(Ordering::Relaxed);
-        let msg = Box::into_raw(Box::new((
-            gen,
-            "Couldn't reach Groq. Try again.".to_owned(),
-        )));
-        handle_chat_msg(&mut app, WPARAM(CHAT_VERIFY_ERR), LPARAM(msg as isize));
+        let error = connector::auth::AuthError::new("Couldn't reach Groq. Try again.", false);
+        let msg = key_result((app.key_gen, Err(error)));
+        handle_chat_msg(&mut app, WPARAM(CHAT_VERIFY), msg);
         assert!(!app.chat.signing_in);
         assert!(app.chat.notice.is_none());
         assert!(app.chat.error.is_none());
@@ -3019,13 +2914,13 @@ mod tests {
     #[test]
     fn signed_out_invalidates_pending_verification() {
         // Terminal sign-out bumps the verify generation: a delayed
-        // VERIFY_OK from the boot check must fail the stale-result check
+        // success from the boot check must fail the stale-result check
         // and leave credentials cleared, never resurrect them.
         let _data = TempDataDir::set();
         let mut app = blank_app();
         app.chat.tokens = Some(connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap());
         app.chat.model = Some("openai/gpt-oss-20b".into());
-        let gen = VERIFY_GEN.load(Ordering::Relaxed);
+        let gen = app.key_gen;
         let (turn, _) = start_reply(&mut app);
         let msg = Box::into_raw(Box::new((
             turn,
@@ -3034,13 +2929,44 @@ mod tests {
         handle_chat_msg(&mut app, WPARAM(CHAT_SIGNED_OUT), LPARAM(msg as isize));
         assert!(app.chat.tokens.is_none());
         assert!(app.chat.model.is_none());
-        let stale = Box::into_raw(Box::new((
-            gen,
-            connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap(),
-        )));
-        handle_chat_msg(&mut app, WPARAM(CHAT_VERIFY_OK), LPARAM(stale as isize));
+        let key = connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap();
+        handle_chat_msg(&mut app, WPARAM(CHAT_VERIFY), key_result((gen, Ok(key))));
         assert!(app.chat.tokens.is_none());
         assert_eq!(app.screen(), state::Screen::SignIn);
+    }
+
+    #[test]
+    fn old_model_cannot_override_a_replacement_connection() {
+        let _data = TempDataDir::set();
+        let mut app = blank_app();
+        let (turn, _) = test_reply(&mut app, "old");
+        save_custom_connection(&mut app, "http://localhost:1234/v1", "", "new");
+        reply_text(&mut app, CHAT_MODEL, turn, "old-model");
+        assert_eq!(app.chat.model.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn split_citations_match_whole_stream_filter_on_every_delta() {
+        let _data = TempDataDir::set();
+        let mut app = blank_app();
+        let (turn, _) = test_reply(&mut app, "citations");
+        let mut expected = String::new();
+        for chunk in [
+            "普通【",
+            "設定】",
+            " and 【1",
+            "†L1",
+            "】ok",
+            "【2†L3】",
+            "【",
+            "unclosed",
+        ] {
+            expected.push_str(chunk);
+            expected = connector::chat::strip_citation_markers(&expected);
+            reply_text(&mut app, CHAT_DELTA, turn, chunk);
+            assert_eq!(app.chat.stream, expected);
+            assert_eq!(app.replies[&turn].chat.stream, expected);
+        }
     }
 
     #[test]
@@ -3073,27 +2999,40 @@ mod tests {
         assert_eq!(app.sessions.len(), 1);
     }
 
+    fn key_result(result: KeyCheck) -> LPARAM {
+        LPARAM(Box::into_raw(Box::new(result)) as isize)
+    }
+
+    #[test]
+    fn cancel_then_retry_ignores_first_validation_result() {
+        let _data = TempDataDir::set();
+        let mut app = blank_app();
+        app.chat.signing_in = true;
+        let old = connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap();
+        let msg = key_result((app.key_gen, Ok(old)));
+        handle_webmsg(&mut app, webmsg(r#"{"type":"cancel_signin"}"#));
+        app.chat.signing_in = true;
+        handle_chat_msg(&mut app, WPARAM(CHAT_CONNECTED), msg);
+        assert!(app.chat.tokens.is_none());
+        assert!(app.chat.signing_in);
+        assert!(connector::auth::load_api_key().is_none());
+    }
+
     #[test]
     fn cancelled_signin_ignores_late_connected() {
-        // Cancel is real: a worker CONNECTED posted before the cancel lands
-        // while signing_in=false is dropped, never resurrecting creds.
-        // Serialized with the TempDataDir tests: CHAT_CONNECTED bumps the
-        // process-wide CATALOG_GEN, which would flake their stale-generation
-        // reads if it landed mid-assertion.
-        let _gen_guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _data = TempDataDir::set();
         let mut app = blank_app();
-        let msg = Box::into_raw(Box::new(
-            connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap(),
-        ));
-        handle_chat_msg(&mut app, WPARAM(CHAT_CONNECTED), LPARAM(msg as isize));
+        let key = connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap();
+        let result = key_result((app.key_gen, Ok(key)));
+        handle_chat_msg(&mut app, WPARAM(CHAT_CONNECTED), result);
         assert!(app.chat.tokens.is_none());
         // A live sign-in still connects.
         app.chat.signing_in = true;
-        let msg = Box::into_raw(Box::new(
-            connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap(),
-        ));
-        handle_chat_msg(&mut app, WPARAM(CHAT_CONNECTED), LPARAM(msg as isize));
+        let key = connector::auth::ApiKey::new("gsk_test1234567890abcdef").unwrap();
+        let result = key_result((app.key_gen, Ok(key)));
+        handle_chat_msg(&mut app, WPARAM(CHAT_CONNECTED), result);
         assert!(app.chat.tokens.is_some());
+        assert_eq!(connector::auth::load_api_key(), app.chat.tokens);
         assert!(!app.chat.signing_in);
     }
 
@@ -3403,7 +3342,8 @@ mod tests {
             state::Role::Assistant,
             format!("Project Cedar. {}", "!".repeat(2_500)),
         );
-        submit_chat(&mut app, "What did we decide?");
+        submit_chat(&mut app, "What did we decide?", 8);
+        assert_eq!(app.submit_ack, Some((8, true)));
         let mut compaction_visible = false;
         let mut pump_reply = |app: &mut state::App| {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -3594,8 +3534,11 @@ mod tests {
         assert!(app.chat.error.is_none());
         assert!(app.chat.notice.is_none());
         assert!(!app.connection_editing);
+        let persisted = sessions::load_sessions();
         for id in ["a", "b"] {
             let saved = app.sessions.iter().find(|s| s.id == id).unwrap();
+            let disk = persisted.iter().find(|s| s.id == id).unwrap();
+            assert_eq!(disk.messages.last().unwrap().text, format!("kept {id}"));
             assert_eq!(saved.messages.last().unwrap().text, format!("kept {id}"));
         }
     }

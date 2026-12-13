@@ -33,25 +33,12 @@ echo [*] Removing shortcuts...
 del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Notchbud.lnk" 2^>nul
 del "%USERPROFILE%\Desktop\Notchbud.lnk" 2^>nul
 
-REM 4. API-key data: ask before deleting so a reinstall can stay signed in.
-echo.
-if not exist "%APPDATA%\notchbud\auth.bin" goto noauth
-choice /M "Delete your Groq API key (%APPDATA%\notchbud\auth.bin)"
-if errorlevel 2 goto keepauth
-if errorlevel 1 goto wipeauth
-:wipeauth
-echo [*] Deleting %APPDATA%\notchbud...
-rmdir /s /q "%APPDATA%\notchbud" 2^>nul
-goto doneauth
-:keepauth
-echo [*] Keeping API key.
-goto doneauth
-:noauth
-echo [*] No API key found.
-rmdir "%APPDATA%\notchbud" 2^>nul
+REM 4. Keep the entire profile unless the user explicitly chooses Yes.
+if not exist "%APPDATA%\notchbud\" goto doneauth
+choice /C NY /M "Delete all Notchbud chats, saved sign-in and settings in %APPDATA%\notchbud"
+if "%errorlevel%"=="2" rmdir /s /q "%APPDATA%\notchbud"
 :doneauth
 
-echo.
 echo Done. You can now delete notchbud.exe + this file.
 echo (This script cannot delete notchbud.exe itself while you might
 echo  still want to check the cleanup worked — delete it by hand.)
