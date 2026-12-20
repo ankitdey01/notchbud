@@ -5,3 +5,5 @@ dev_run.log
 run*.log
 build_warn.txt
 AGENTS.md
+.vercel
+.env*
