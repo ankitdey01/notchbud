@@ -186,11 +186,11 @@ fn with_webview(f: impl FnOnce(&ICoreWebView2)) {
 
 // --- embedded UI (one navigation, no local server, no file dependency) ---
 
-const INDEX_HTML: &str = include_str!("../ui/index.html");
-const ISLAND_CSS: &str = include_str!("../ui/styles.css");
-const ISLAND_JS: &str = include_str!("../ui/app.js");
+const INDEX_HTML: &str = include_str!("../../ui/index.html");
+const ISLAND_CSS: &str = include_str!("../../ui/styles.css");
+const ISLAND_JS: &str = include_str!("../../ui/app.js");
 // Cat logo for the island brand mark (96px PNG data URI in ui/logo.b64).
-const LOGO_DATAURI: &str = include_str!("../ui/logo.b64");
+const LOGO_DATAURI: &str = include_str!("../../ui/logo.b64");
 
 fn composed_html() -> String {
     let css = format!("<style>{ISLAND_CSS}</style>");

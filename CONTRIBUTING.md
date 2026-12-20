@@ -2,6 +2,15 @@
 
 Thanks for helping. A few things are specific to this repo, so read this first.
 
+## Repository layout
+
+- `src/main.rs` runs the Windows message loop. `src/shell/` handles preferences and the tray.
+- `src/island/` contains motion, rendering and WebView2 integration. The embedded page lives in `ui/`.
+- `src/connector/` handles authentication and chat. `src/profile/` handles users and saved sessions.
+- `assets/` separates Windows resources, brand artwork and README images.
+- `tests/` contains the island, backend and installer suites. Run one with `cargo test --test island`, for example.
+- [site](site/README.md) contains the independently deployed Next.js website.
+
 ## Setup
 
 - Windows 64 bit. Building and running assume Windows.
@@ -61,9 +70,9 @@ remains explicitly opt-in. Do not remove a useful regression just because it is 
 ## UI changes
 
 - The island viewport is small. Always verify visual changes at real content size, never in a tall desktop viewport. Anchoring bugs only show at true height.
-- The island sizing constants live in `src/state.rs`. Read them before touching `ui/`.
+- The island sizing constants live in `src/island/state.rs`. Read them before touching `ui/`.
 - Keep chat bubbles hugging their text and single line text roomy enough that descenders are not clipped.
-- Page contracts are enforced by tests: every `{type: "..."}` intent the page posts needs a Rust arm in `handle_webmsg` (`posted_intents_have_rust_handlers`), and every `el("...")` lookup needs a matching `id` in `index.html` (`js_element_ids_exist_in_html`). Keep the descender-clipping regressions in `tests/island_layout.rs`; verify other layout changes at the real island viewport.
+- Page contracts are enforced by tests: every `{type: "..."}` intent the page posts needs a Rust arm in `handle_webmsg` (`posted_intents_have_rust_handlers`), and every `el("...")` lookup needs a matching `id` in `index.html` (`js_element_ids_exist_in_html`). Keep the descender-clipping regressions in `tests/island/island_layout.rs`; verify other layout changes at the real island viewport.
 - Never expose secrets to the page: `page_state`/`ui_state` must carry config, never keys (see `custom_ui_state_exposes_config_but_never_key`).
 
 ## Installer

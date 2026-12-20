@@ -55,7 +55,7 @@ Copy-Item $exe "$stage/notchbud.exe"
 $manifest.Save("$stage/AppxManifest.xml")
 # Resize existing branding without adding an icon library or downloaded assets.
 Add-Type -AssemblyName System.Drawing
-$source = [System.Drawing.Image]::FromFile("$root/assets/notchbud-logo.png")
+$source = [System.Drawing.Image]::FromFile("$root/assets/brand/notchbud-logo.png")
 try {
     foreach ($asset in @(@('StoreLogo', 50), @('Square44x44Logo', 44), @('Square150x150Logo', 150))) {
         $size = [int]$asset[1]

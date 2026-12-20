@@ -1,15 +1,12 @@
-// notchbud library crate: motion math (state) + shell renderer (render) +
-// WebView2 island content (island_web) + the Groq connector (connector)
-// + greeting helpers (user) + local chat sessions (sessions). Window shell
-// (main.rs), tray and prefs live in the binary crate.
+//! Desktop island, chat connector, local profile and updates.
 pub mod connector;
-pub mod island_web;
-pub mod render;
-pub mod sessions;
+pub mod island;
+pub mod profile;
 pub mod shot;
-pub mod state;
 pub mod updater;
-pub mod user;
+
+pub use island::{island_web, render, state};
+pub use profile::{sessions, user};
 
 /// Local profile dir: %APPDATA%\notchbud by default. Tests point
 /// NOTCHBUD_DATA_DIR at a temp dir so they never touch the real profile.

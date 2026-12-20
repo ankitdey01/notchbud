@@ -1,5 +1,5 @@
 // notchbud build script — embeds the cat logo as the native exe icon.
-// std-only on purpose: compiles the sibling assets/app.rc with the Windows
+// std-only on purpose: compiles the sibling assets/windows/app.rc with the Windows
 // SDK rc.exe (no new crates, works offline) and hands the resulting .res to
 // link.exe, which accepts .res inputs directly. Rebuilds when the .rc or the
 // .ico changes. Only meaningful for MSVC Windows targets; on any other host
@@ -24,8 +24,8 @@ fn find_rc_exe() -> Option<PathBuf> {
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let rc_file = manifest.join("assets").join("app.rc");
-    let ico_file = manifest.join("assets").join("notchbud.ico");
+    let rc_file = manifest.join("assets/windows").join("app.rc");
+    let ico_file = manifest.join("assets/windows").join("notchbud.ico");
     println!("cargo:rerun-if-changed={}", rc_file.display());
     println!("cargo:rerun-if-changed={}", ico_file.display());
 

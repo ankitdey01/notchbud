@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/island_header.png" alt="notchbud island header" width="100%" />
+<img src="assets/docs/island_header.png" alt="notchbud island header" width="100%" />
 
 </div>
 
@@ -17,7 +17,7 @@
 
 [Download](#download) · [How to use](#how-to-use) · [Privacy](#privacy) · [FAQ](#faq) · [Website](https://notchbud.vercel.app)
 
-<img src="assets/notchbud-logo.png" alt="notchbud logo" width="128" style="border-radius:32px" />
+<img src="assets/brand/notchbud-logo.png" alt="notchbud logo" width="128" style="border-radius:32px" />
 
 </div>
 
@@ -31,7 +31,7 @@ It uses your own Groq API key or an OpenAI-compatible custom endpoint. There is 
 
 <table align="center">
 <tr><td align="center"><b>Island</b></td></tr>
-<tr><td><img src="assets/island_preview.webp" alt="notchbud island" width="600" /></td></tr>
+<tr><td><img src="assets/docs/island_preview.webp" alt="notchbud island" width="600" /></td></tr>
 <tr><td align="center"><u>The island at rest. It sits slim at the top until you hover it.</u></td></tr>
 </table>
 
@@ -39,7 +39,7 @@ It uses your own Groq API key or an OpenAI-compatible custom endpoint. There is 
 
 <table align="center">
 <tr><td align="center"><b>Answering</b></td></tr>
-<tr><td><img src="assets/island_preview_chat.webp" alt="notchbud answering" width="600" /></td></tr>
+<tr><td><img src="assets/docs/island_preview_chat.webp" alt="notchbud answering" width="600" /></td></tr>
 <tr><td align="center"><u>Hover to expand, type your question, and watch the answer stream in live.</u></td></tr>
 </table>
 
@@ -47,7 +47,7 @@ It uses your own Groq API key or an OpenAI-compatible custom endpoint. There is 
 
 <table align="center">
 <tr><td align="center"><b>History</b></td></tr>
-<tr><td><img src="assets/island_preview_chats.webp" alt="notchbud history" width="600" /></td></tr>
+<tr><td><img src="assets/docs/island_preview_chats.webp" alt="notchbud history" width="600" /></td></tr>
 <tr><td align="center"><u>Your recent exchange stays in the island for reference.</u></td></tr>
 </table>
 
@@ -170,7 +170,7 @@ The saved-login format changed when Custom endpoints were added, so that update 
 
 <div align="center">
 
-<img src="assets/notchbud_mascot.png" alt="notchbud mascot" width="120" />
+<img src="assets/brand/notchbud_mascot.png" alt="notchbud mascot" width="120" />
 
 **If the notch made you smile, give it a star.**
 

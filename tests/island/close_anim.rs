@@ -1,4 +1,4 @@
-// tests/close_anim.rs — TDD file for the close-animation jank issue.
+// tests/island/close_anim.rs — TDD file for the close-animation jank issue.
 //
 // Symptom: opening the island is buttery smooth, closing runs at very low
 // FPS. Three suspects, all pinned here:

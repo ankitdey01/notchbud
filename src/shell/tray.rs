@@ -27,7 +27,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub unsafe fn add_tray(hwnd: HWND) -> windows::core::Result<()> {
-    // Cat logo from the exe resources (assets/app.rc, group id 1).
+    // Cat logo from the exe resources (assets/windows/app.rc, group id 1).
     // Falls back to the default application icon so tray registration
     // proceeds without resource ID 1. LR_SHARED keeps the handle shared
     // so re-adding the tray never leaks an owned HICON; the fallback is

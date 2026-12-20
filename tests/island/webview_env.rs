@@ -1,4 +1,4 @@
-// tests/webview_env.rs — TDD file for the black-island issue.
+// tests/island/webview_env.rs — TDD file for the black-island issue.
 //
 // Symptom: `cargo run --release` as a standard user shows a solid black
 // island (shell only, no web content), while an elevated run works.

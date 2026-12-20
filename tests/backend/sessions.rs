@@ -1,4 +1,4 @@
-// tests/sessions.rs — disk contract for local chat sessions.
+// tests/backend/sessions.rs — disk contract for local chat sessions.
 
 use notchbud::connector::chat::Role;
 use notchbud::sessions::{self, Session, StoredTurn};

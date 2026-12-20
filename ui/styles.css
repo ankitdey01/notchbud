@@ -987,7 +987,7 @@ body {
    overflow), same as chat.
    The fill MUST sit on the VISIBLE block: the Back link is display:none
    and a hidden box neither fills nor scrolls, so landing it there
-   silently collapses the whole page (see tests/island_layout.rs). */
+   silently collapses the whole page (see tests/island/island_layout.rs). */
 #screen-menu .page-head,
 #screen-chats .page-head,
 #screen-notifications .page-head,

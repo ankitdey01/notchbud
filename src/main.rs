@@ -14,8 +14,8 @@
 use notchbud::island_web::post_worker_payload;
 use notchbud::{connector, island_web, render, sessions, shot, state, updater};
 
-mod prefs;
-mod tray;
+mod shell;
+use shell::{prefs, tray};
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -2157,11 +2157,11 @@ fn main() -> Result<()> {
         let scale = dpi_scale();
 
         // --- class "NotchWindow" + our wndproc ---
-        // Cat-logo icon from the exe resources (assets/app.rc, group id 1).
+        // Cat-logo icon from the exe resources (assets/windows/app.rc, group id 1).
         // Missing resources fall back to null so startup never aborts; the
         // window-creation flow accepts null icon handles.
         let icon = |size| {
-            // MAKEINTRESOURCEW(1) is the group icon in assets/app.rc.
+            // MAKEINTRESOURCEW(1) is the group icon in assets/windows/app.rc.
             LoadImageW(
                 Some(hinstance),
                 PCWSTR(std::ptr::without_provenance(1)),
