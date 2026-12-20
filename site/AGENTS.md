@@ -1,6 +1,6 @@
-# AGENTS.md — web/ (Kumo design contract)
+# AGENTS.md — site/ (Kumo design contract)
 
-> All UI in `web/` follows the **Kumo design skill** (Cloudflare product guidance). Also read `design.md` for the binding page-level guidelines; if anything conflicts, treat `design.md` as the truth source.
+> All UI in `site/` follows the **Kumo design skill** (Cloudflare product guidance). Also read `design.md` for the binding page-level guidelines; if anything conflicts, treat `design.md` as the truth source.
 > These rules are binding for every new component, page, and review.
 
 ## Tokens
