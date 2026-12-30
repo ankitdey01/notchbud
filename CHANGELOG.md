@@ -6,6 +6,19 @@ Release notes with downloads live at <https://notchbud.vercel.app/releases>.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10] - 2026-12-30
+
+### Changed
+- Chat errors now appear inline and stay in saved chats alongside partial replies.
+- Removed the Retry button. If a reply reaches the model's output limit, ask
+  Notchbud to continue in a follow-up message.
+- If Groq rejects your key during a chat, the error stays visible until you
+  go back to reconnect.
+
+### Fixed
+- Chat titles use the prompt and reply from a successful exchange, even when
+  an earlier reply failed or stopped partway through.
+
 ## [0.1.9] - 2026-12-13
 
 ### Added
@@ -101,6 +114,7 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Screenshot questions about anything visible on your screen.
 - Sealed key storage, a per-user installer, and release builds from CI.
 
+[0.1.10]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.10
 [0.1.9]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.9
 [0.1.8]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.8
 [0.1.7]: https://github.com/ankitdey01/notchbud/releases/tag/v0.1.7

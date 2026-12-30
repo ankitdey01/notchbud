@@ -60,6 +60,12 @@ export async function getLatestRelease(): Promise<{ tag: string; assetUrl: strin
 // Any future tag not listed here falls back to cleaned-up commit subjects
 // fetched from the compare API, so the page stays useful without edits.
 const CURATED_CHANGES: Record<string, string[]> = {
+  "v0.1.10": [
+    "chat errors appear alongside partial replies and stay visible when you reopen the chat",
+    "the retry button is gone. if a reply hits the model’s limit, ask notchbud to continue",
+    "if groq rejects your key, you can read the error before going back to reconnect",
+    "chat titles use a successful reply even when an earlier request failed",
+  ],
   "v0.1.9": [
     "paste an image with ctrl+v in home or chat, then preview, replace or remove it before sending",
     "pressing send while an image loads no longer clears your draft",

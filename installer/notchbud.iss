@@ -18,7 +18,7 @@
 ;     that IS the uninstaller, no separate file needed).
 
 #define MyAppName "Notchbud"
-#define MyAppVersion "0.1.9"
+#define MyAppVersion "0.1.10"
 #define MyAppExe "notchbud.exe"
 #define MyAppPublisher "Notchbud"
 
