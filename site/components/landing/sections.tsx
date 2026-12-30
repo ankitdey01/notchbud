@@ -12,10 +12,10 @@ import { AccountMenu } from "@/components/auth/account-menu";
 import { AuthModal } from "@/components/auth/auth-modal";
 import { smoothScrollTo } from "@/components/ui/lenis-provider";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { GradientWave } from "@/components/ui/gradient-wave";
-import { HeroGhostCta, HeroPrimaryCta, GithubMark } from "@/components/landing/hero-ctas";
+import { GithubMark, HeroPrimaryCta, MicrosoftStoreCta } from "@/components/landing/hero-ctas";
 import { Reveal } from "./reveal";
 import { MobileMenu, type MobileMenuLink } from "./mobile-menu";
 
@@ -67,7 +67,7 @@ export function SiteNav() {
           <Image src="/logorounded.webp" alt="notchbud logo" width={32} height={32} className="size-8 rounded-[10px] object-cover" />
           <span className="hidden text-base font-semibold text-brand-950 min-[400px]:inline">notchbud</span>
         </button>
-        <nav className="absolute left-1/2 hidden -translate-x-1/2 items-center gap-7 text-sm text-brand-950 md:flex" aria-label="Primary">
+        <nav className="hidden items-center gap-7 text-sm text-brand-950 md:flex lg:absolute lg:left-1/2 lg:-translate-x-1/2" aria-label="Primary">
           {NAV_LINKS.map(([label, href]) => (
             <Link key={href} href={href} className="focus-ring pressable rounded-md hover:text-brand-950">
               {label}
@@ -76,8 +76,19 @@ export function SiteNav() {
         </nav>
         {/* Kumo concentric-border-radius: pill container (full) + pill buttons (full) stay concentric. */}
         <div className="flex items-center gap-1 rounded-full bg-white/60 p-1 backdrop-blur">
+          <a
+            href="https://github.com/ankitdey01/notchbud"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Star notchbud on GitHub"
+            title="Star on GitHub"
+            className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-8 text-brand-950 [&_svg]:size-5")}
+          >
+            <GithubMark />
+          </a>
           <Show when="signed-out">
-            <Button variant="ghost" size="sm" className="h-8 rounded-full px-4 text-brand-950" onClick={() => setAuthOpen(true)}>
+            <span aria-hidden="true" className="h-4 w-px bg-brand-950/20" />
+            <Button variant="ghost" size="sm" className="h-8 rounded-full px-3 text-brand-950" onClick={() => setAuthOpen(true)}>
               sign in
             </Button>
           </Show>
@@ -177,11 +188,9 @@ export function Hero() {
           </h1>
         </Reveal>
         <Reveal delay={150}>
-          <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
-            <HeroPrimaryCta href="/download">download for windows</HeroPrimaryCta>
-            <HeroGhostCta href="https://github.com/ankitdey01/notchbud" external icon={<GithubMark />}>
-              star on github
-            </HeroGhostCta>
+          <div className="mx-auto mt-10 flex w-fit flex-col gap-3 min-[520px]:flex-row">
+            <HeroPrimaryCta href="/download">download .exe</HeroPrimaryCta>
+            <MicrosoftStoreCta />
           </div>
         </Reveal>
       </div>

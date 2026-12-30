@@ -1,0 +1,12 @@
+{
+  "framework": "react-tsx",
+  "dir": "components/icons",
+  "importAlias": "@/components/icons",
+  "variant": "stroke",
+  "icons": {
+    "github": {
+      "name": "github",
+      "variant": "stroke"
+    }
+  }
+}

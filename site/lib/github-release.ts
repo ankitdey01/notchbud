@@ -56,11 +56,26 @@ export async function getLatestRelease(): Promise<{ tag: string; assetUrl: strin
   }
 }
 
-// Human-readable summaries, written from each release's actual commits and
-// diffs (the GitHub bodies are auto-generated compare links, not prose).
+// Human-readable summaries, written from each release's commits and diffs.
 // Any future tag not listed here falls back to cleaned-up commit subjects
 // fetched from the compare API, so the page stays useful without edits.
 const CURATED_CHANGES: Record<string, string[]> = {
+  "v0.1.9": [
+    "paste an image with ctrl+v in home or chat, then preview, replace or remove it before sending",
+    "pressing send while an image loads no longer clears your draft",
+    "switching chats during a screenshot no longer attaches it to the wrong chat",
+    "the taller island gives chat history more room",
+    "the uninstaller asks before deleting your chats, saved sign-in and settings",
+    "the updater only offers an installer that matches the announced version",
+  ],
+  "v0.1.8": [
+    "notchbud summarizes older messages to fit your model’s limits and keeps the full chat in history",
+    "custom and local models can now name chats based on the topic",
+    "the send button turns into stop while a reply is coming in",
+    "try again if a reply gets interrupted or reaches the model’s output limit",
+    "if a retry fails, you keep the original answer",
+    "checks for model limits through ollama’s local api no longer include your api key",
+  ],
   "v0.1.7": [
     "connect a custom openai-compatible endpoint, not just groq — stepped setup with model discovery",
     "keyless local servers work; remote urls need https, http stays localhost-only",

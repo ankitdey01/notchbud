@@ -58,7 +58,7 @@ export default async function DownloadPage() {
           {/* Plain anchor: a Next Link would prefetch (and follow) the
               binary on hover. Same primary style as the hero button. */}
           <a href="/api/download" className={cn(buttonVariants({ size: "lg" }), "[&_svg]:size-3.5")}>
-            <Download size={14} strokeWidth={2} /> download for windows
+            <Download size={14} strokeWidth={2} /> download .exe
           </a>
           <HeroGhostCta href="/pricing" icon={<ArrowRight size={14} strokeWidth={2} />}>
             see pricing

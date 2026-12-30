@@ -37,7 +37,7 @@ export default async function ReleasesPage() {
           Releases
         </h1>
         <p className="body-calm mt-5 text-sm text-slate-600">
-          every version, newest first, in plain words. the app updates itself when a new one lands.
+          every version, newest first. the .exe version checks github for updates. if you installed from the microsoft store, you’ll get updates there.
         </p>
         {releases.length === 0 ? (
           <div className="mt-10 grid gap-6">

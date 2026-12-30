@@ -34,7 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { HeroGhostCta, HeroPrimaryCta, GithubMark } from "@/components/landing/hero-ctas";
+import { HeroGhostCta, HeroPrimaryCta, GithubMark, MicrosoftStoreCta } from "@/components/landing/hero-ctas";
 import { Reveal } from "./reveal";
 import { IslandDemo } from "./island-demo";
 import { MODELS } from "./brands";
@@ -914,6 +914,9 @@ export function SiteFooter() {
             <a href="mailto:hello@ankitdey.dev" className="focus-ring pressable w-fit rounded-md text-sm text-slate-600">
               hello@ankitdey.dev
             </a>
+            <div className="mt-3 flex">
+              <MicrosoftStoreCta compact />
+            </div>
           </div>
           <nav className="grid grid-cols-2 gap-8 sm:grid-cols-4" aria-label="Footer">
             {FOOT_COLS.map((c) => (
