@@ -577,12 +577,12 @@
   }
 
   function renderChat(s, streamOnly) {
-    const turns = [...(s.history || [])];
-    for (const text of [s.status, s.imageError]) {
-      if (text) turns.push({role: "assistant", text});
-    }
     let changed = false;
     if (!streamOnly) {
+      const turns = [...(s.history || [])];
+      for (const text of [s.status, s.imageError]) {
+        if (text) turns.push({ role: "assistant", text });
+      }
       const signature = turnsSignature(turns);
       if (signature !== historySignature) {
         changed = true;
@@ -692,9 +692,7 @@
     isStreaming = !!s.streaming;
     if (pendingSubmit && s.submitAck?.id === pendingSubmit.id) {
       const { input, text } = pendingSubmit;
-      if (s.submitAck.accepted) {
-        if (input.value === text) input.value = "";
-      }
+      if (s.submitAck.accepted && input.value === text) input.value = "";
       pendingSubmit = null;
     }
     awaitingAck = !!pendingSubmit;

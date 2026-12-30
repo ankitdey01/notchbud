@@ -1609,13 +1609,12 @@ fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot
                 (Some(_), true) => 1_024,
                 (Some(_), false) => 2_048,
             };
-            let mut plan = match connector::context::plan_with_output(
+            let mut plan = match connector::context::plan(
                 &history,
                 previous_summary.as_ref(),
                 window,
                 &system_prompt,
                 image_tokens,
-                connector::context::preferred_output(window),
             ) {
                 Ok(plan) => plan,
                 Err(message) => {

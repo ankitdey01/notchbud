@@ -537,15 +537,13 @@ impl App {
         self.chat.connected() && !self.chat.has_chatted()
     }
 
-    /// Which section owns this frame (see Screen). The greeting and chat
-    /// field wait behind the sign-in: a signed-out island shows only the
-    /// sign-in prompt.
+    /// Keep the current chat visible after a rejected key until the user goes back.
     pub fn screen(&self) -> Screen {
-        if self.connection_editing
-            || (!self.chat.connected() && !(self.chat.reconnect && self.chat.has_chatted()))
-        {
+        let in_chat = self.chat.has_chatted();
+        let show_rejection = self.chat.reconnect && in_chat;
+        if self.connection_editing || (!self.chat.connected() && !show_rejection) {
             Screen::SignIn
-        } else if self.chat.has_chatted() {
+        } else if in_chat {
             Screen::Chat
         } else {
             Screen::Home
