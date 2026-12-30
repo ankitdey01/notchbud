@@ -39,11 +39,16 @@ Debug builds keep a console window for log output. Release builds hide it (see `
 cargo build --release
 ```
 
-Live Groq chat needs a key. Either set `GROQ_API_KEY` or save a key in the island first. `examples/quota_spike.rs` shows the Groq fallback order and is a good Groq smoke test. To exercise the Custom flow without spending anything, run a local server with a blank key, then pick or type a pulled model ID: Ollama (`ollama serve`) serves `http://localhost:11434/v1`, LM Studio serves `http://localhost:1234/v1` by default:
+For live Groq chat, enter your key in the island. To test a local model, choose
+Custom and enter your server's base URL. The defaults are `http://localhost:11434/v1`
+for Ollama and `http://localhost:1234/v1` for LM Studio. Leave the key blank if
+your server allows it, then select or enter an installed model ID.
+
+To check streaming, chat summaries and title generation without a provider key,
+run the worker test against its built-in local server.
 
 ```powershell
-$env:GROQ_API_KEY="gsk_..."
-cargo run --example quota_spike
+cargo test --locked --bin notchbud local_reply_compacts_batches_streams_and_titles_through_the_worker
 ```
 
 ## Before you push
@@ -90,7 +95,7 @@ The setup exe lands in `installer/Output/` — gitignored, built by the release 
 
 Before tagging, run the checks above, build the release executable, and check the
 island at 420×145 for provider setup, Send/Stop, session reopen, title generation,
-and Retry after an incomplete response. The isolated MSIX workflow checks package
+and inline errors after an incomplete response. The isolated MSIX workflow checks package
 validation, temporary signing, installation, and Start-menu activation; it does
 not certify Store eligibility or interactive desktop behavior.
 
