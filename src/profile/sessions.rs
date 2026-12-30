@@ -27,35 +27,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_summary: Option<ContextSummary>,
     #[serde(default)]
-    pub retryable: bool,
-    #[serde(
-        default,
-        rename = "exhausted_output_tokens",
-        alias = "output_limited",
-        deserialize_with = "deserialize_output_limit",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub output_limited: Option<usize>,
-    #[serde(default)]
     pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-fn deserialize_output_limit<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<usize>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Limit {
-        Tokens(usize),
-        Legacy(bool),
-    }
-    Ok(match Option::<Limit>::deserialize(deserializer)? {
-        Some(Limit::Tokens(tokens)) => Some(tokens),
-        Some(Limit::Legacy(true)) => Some(0),
-        _ => None,
-    })
 }
 
 impl Session {
@@ -206,7 +180,6 @@ mod tests {
         assert_eq!(v[0].title, "");
         assert_eq!(v[0].display_title(), "New chat");
         assert!(!v[0].unread);
-        assert!(!v[0].retryable);
         assert!(v[0].context_summary.is_none());
         assert!(v[0].error.is_none());
     }

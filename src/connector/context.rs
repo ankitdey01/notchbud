@@ -87,15 +87,9 @@ fn previous_summary<'a>(
     })
 }
 
-/// The reply size a normal turn asks for. A retry after an output-limit stop
-/// asks for more (see [`retry_output`]).
+/// The reply size a normal turn asks for.
 pub fn preferred_output(window: usize) -> usize {
     (window / 8).clamp(MIN_OUTPUT_TOKENS, 2048)
-}
-
-/// A larger allowance for the retry of an output-limited turn.
-pub fn retry_output(window: usize) -> usize {
-    (window / 4).clamp(256, 4096)
 }
 
 pub fn plan(

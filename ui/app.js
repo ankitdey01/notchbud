@@ -55,18 +55,8 @@
   const homeGreet = el("home-greet");
   const greetIcon = el("greet-icon");
   const homeInput = el("chat-input-home");
-  const chatStatus = el("chat-status");
   const history = el("history");
   const chatBack = el("chat-back");
-  const chatRetry = document.createElement("button");
-  chatRetry.type = "button";
-  chatRetry.className = "chat-retry btn btn-ghost btn-sm btn-pill";
-  chatRetry.textContent = "Retry";
-  chatRetry.hidden = true;
-  chatRetry.addEventListener("click", retryChat);
-  chatBack.parentElement.append(chatRetry);
-  history.after(chatStatus);
-  chatStatus.setAttribute("aria-live", "polite");
   const chatInput = el("chat-input");
   const homeSend = el("home-send");
   const chatSend = el("chat-send");
@@ -146,12 +136,15 @@
   let awaitingAck = false;
   let pendingSubmit = null;
   function refreshSend() {
+    const reconnect = latestState.reconnect && lastScreen === "chat";
     for (const p of PROMPTS) {
-      p.send.disabled = awaitingAck || (!isStreaming && (latestState.imageLoading || !p.input.value.trim()));
+      p.send.disabled = reconnect || awaitingAck || (!isStreaming && (latestState.imageLoading || !p.input.value.trim()));
       p.send.classList.toggle("is-stopping", isStreaming);
       p.send.setAttribute("aria-label", isStreaming ? "Stop response" : "Send");
+      p.cam.hidden = reconnect;
+      p.input.disabled = !!reconnect;
+      p.input.placeholder = reconnect ? "Go back to reconnect" : "Ask anything\u2026";
     }
-    chatRetry.disabled = awaitingAck;
   }
   // Local provider steps retain their drafts across native state pushes.
   let keyEntering = false;
@@ -512,6 +505,8 @@
 
   function renderHome(s) {
     greeting.textContent = s.imageError || s.greeting || "";
+    greeting.classList.toggle("turn-assistant", !!s.imageError);
+    greetIcon.hidden = !!s.imageError;
     setGreetIcon(s.greeting);
     // First-run name step owns Home alone until answered — no navbar, no
     // greeting, no chat box (mirrors SignIn owning the frame when signed
@@ -582,13 +577,15 @@
   }
 
   function renderChat(s, streamOnly) {
-    const status = [s.imageError, s.status].filter(Boolean).join("\n");
-    if (chatStatus.textContent !== status) setStatus(chatStatus, status);
-    const turns = s.history || [];
-    chatRetry.hidden = s.streaming || !s.retryable;
+    const turns = [...(s.history || [])];
+    for (const text of [s.status, s.imageError]) {
+      if (text) turns.push({role: "assistant", text});
+    }
+    let changed = false;
     if (!streamOnly) {
       const signature = turnsSignature(turns);
       if (signature !== historySignature) {
+        changed = true;
         historySignature = signature;
         history.innerHTML = "";
         streamNode = null;
@@ -610,6 +607,7 @@
       }
     }
     renderStream(s);
+    if (changed && !s.streaming) history.scrollTop = history.scrollHeight;
   }
 
   // Trash icon (Pikaicons delete-dustbin-01, stroke) for the per-row
@@ -694,7 +692,9 @@
     isStreaming = !!s.streaming;
     if (pendingSubmit && s.submitAck?.id === pendingSubmit.id) {
       const { input, text } = pendingSubmit;
-      if (s.submitAck.accepted && input.value === text) input.value = "";
+      if (s.submitAck.accepted) {
+        if (input.value === text) input.value = "";
+      }
       pendingSubmit = null;
     }
     awaitingAck = !!pendingSubmit;
@@ -917,15 +917,11 @@
     // signin submits the key instead.
     const input = activeInput();
     if (input === homeName) { submitHomeName(); return; }
+    if (lastScreen === "chat" && latestState.reconnect) return;
     if (input && lastScreen !== "signin") {
       const t = input.value;
       if (!t.trim()) {
-        // Blank chat prompt: the send button is the Stop control while a
-        // reply streams, otherwise it retries a stopped one.
-        if (lastScreen === "chat") {
-          if (isStreaming) stopChat(input);
-          else retryChat();
-        }
+        if (lastScreen === "chat" && isStreaming) stopChat(input);
         return;
       }
       if (isStreaming || awaitingAck || latestState.imageLoading) return;
@@ -945,14 +941,6 @@
     refreshSend();
     post({ type: "stop_chat" });
     if (input) input.focus();
-  }
-
-  function retryChat() {
-    if (chatRetry.hidden || awaitingAck) return;
-    awaitingAck = true;
-    refreshSend();
-    post({ type: "retry_chat" });
-    chatInput.focus();
   }
 
   // Both prompts wire through the one PROMPTS table above — a shared

@@ -104,10 +104,7 @@ struct ContextReady {
     turn: u32,
     summary: Option<connector::context::ContextSummary>,
     usage: (usize, usize, bool),
-    output_tokens: usize,
 }
-const NO_EXTRA_OUTPUT_MSG: &str =
-    "This reply cannot be extended further. Shorten the request or choose a model with more context.";
 /// A catalog worker's reply: its generation tag plus the fetched models or
 /// the failure that blocked listing them. The tag drops stale results that
 /// arrive after the user moved on.
@@ -650,15 +647,6 @@ fn archive_current(app: &mut state::App) {
         .any(|s| s.id == app.session_id && s.unread);
     snap.error = app.chat.error.clone();
     snap.context_summary = app.chat.context_summary.clone();
-    // A text prompt with no reply yet is an interrupted turn, not a finished
-    // one: save it retryable so reopening the chat after an exit can answer.
-    let unanswered = app
-        .chat
-        .history
-        .last()
-        .is_some_and(|(role, _, image)| *role == state::Role::User && image.is_none());
-    snap.retryable = app.chat.retryable || (unanswered && app.chat.error.is_none());
-    snap.output_limited = app.chat.output_limited;
     sessions::upsert(&mut app.sessions, snap);
     sessions::save_sessions(&app.sessions);
 }
@@ -687,10 +675,9 @@ fn start_shot(app: &mut state::App, source: shot::Source) {
 /// Start a blank session (history cleared, fresh id). The previous turns
 /// must already be archived — this only resets the working copy.
 fn begin_session(app: &mut state::App) {
+    app.chat.reconnect = false;
     app.chat.history.clear();
     app.chat.error = None;
-    app.chat.retryable = false;
-    app.chat.output_limited = None;
     app.chat.notice = None;
     app.chat.streaming = false;
     app.chat.context_summary = None;
@@ -719,9 +706,6 @@ fn start_reply(app: &mut state::App) -> (u32, Arc<AtomicBool>) {
         state::PendingReply {
             session_id: app.session_id.clone(),
             chat,
-            replaced_answer: None,
-            previous_output_limit: None,
-            output_tokens: None,
             connection: app.chat.tokens.clone(),
             cancel: cancel.clone(),
         },
@@ -757,49 +741,19 @@ fn finish_reply(app: &mut state::App, turn: u32, error: Option<String>) {
 
 fn record_reply(app: &mut state::App, mut reply: state::PendingReply, error: Option<String>) {
     let visible = viewing_chat(app, &reply.session_id);
-    let exhausted = error.as_deref() == Some(NO_EXTRA_OUTPUT_MSG);
-    let output_limited = if error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG) {
-        reply.output_tokens
-    } else if error.is_some() && !exhausted {
-        reply.previous_output_limit
-    } else {
-        None
-    };
-    let last_user = reply
-        .chat
-        .history
-        .last()
-        .filter(|msg| msg.0 == state::Role::User);
-    let retryable = error.is_some() && !exhausted && last_user.is_some_and(|msg| msg.2.is_none());
-    let error = error.map(|error| {
-        if last_user.is_some_and(|msg| msg.2.is_some()) {
-            format!("{error} Capture a new screenshot to send it again.")
-        } else {
-            error
-        }
-    });
-    if error.is_some() && error.as_deref() != Some(connector::chat::OUTPUT_LIMIT_MSG) {
-        if let Some(previous) = reply.replaced_answer.take() {
-            // A failed retry must not replace the saved answer with a shorter fragment.
-            reply.chat.stream = previous;
-        }
-    }
+    let succeeded = error.is_none();
     if !reply.chat.stream.is_empty() {
         let text = std::mem::take(&mut reply.chat.stream);
         reply.chat.push_history(state::Role::Assistant, text);
-    } else if error.is_some() {
-        if let Some(text) = reply.replaced_answer {
-            reply.chat.push_history(state::Role::Assistant, text);
-        }
+    }
+    if let Some(error) = error {
+        reply.chat.push_history(state::Role::Assistant, error);
     }
     let previous = app.sessions.iter().find(|s| s.id == reply.session_id);
     let title = previous.map_or("", |s| s.title.as_str());
     let mut saved = sessions::snapshot(&reply.session_id, title, &reply.chat.history);
     saved.unread = !visible;
-    saved.error = error.clone();
-    saved.retryable = retryable;
-    saved.output_limited = output_limited;
-    let summary = if error.is_none() {
+    let summary = if succeeded {
         reply.chat.context_summary
     } else {
         previous.and_then(|s| s.context_summary.clone())
@@ -813,9 +767,7 @@ fn record_reply(app: &mut state::App, mut reply: state::PendingReply, error: Opt
         app.chat.context_compacting = false;
         app.chat.context_summary = summary;
         app.chat.context_usage = reply.chat.context_usage;
-        app.chat.error = error;
-        app.chat.retryable = retryable;
-        app.chat.output_limited = output_limited;
+        app.chat.error = None;
     }
 }
 
@@ -979,6 +931,7 @@ fn persist_connection(app: &mut state::App, connection: connector::auth::ApiKey)
     app.key_gen = app.key_gen.wrapping_add(1);
     app.chat.model = connection.fixed_model().map(str::to_owned);
     app.chat.tokens = Some(connection);
+    app.chat.reconnect = false;
     app.chat.notice = None;
     app.chat.error = None;
     app.connection_editing = false;
@@ -996,12 +949,18 @@ fn verify_saved_key(app: &mut state::App) {
 fn reject_key(app: &mut state::App, error: String) {
     app.key_gen = app.key_gen.wrapping_add(1);
     connector::auth::delete_api_key();
+    let in_chat = app.chat.history.iter().any(|t| t.0 == state::Role::User);
+    let pending = app.replies.values().any(|r| r.session_id == app.session_id);
     stop_replies(app, &error);
+    if in_chat && !pending {
+        app.chat.push_history(state::Role::Assistant, error.clone());
+    }
     app.chat.tokens = None;
     app.chat.model = None;
     app.chat.signing_in = false;
     app.chat.notice = None;
-    app.chat.error = Some(error);
+    app.chat.error = (!in_chat).then_some(error);
+    app.chat.reconnect = in_chat;
     push_web(app);
 }
 
@@ -1388,8 +1347,6 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 app.chat.context_compacting = reply.chat.context_compacting;
                 app.chat.context_usage = reply.chat.context_usage;
                 app.chat.error = None;
-                app.chat.retryable = false;
-                app.chat.output_limited = None;
             } else {
                 app.chat.history.clear();
                 for m in &saved.messages {
@@ -1404,14 +1361,10 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
                 app.chat.streaming = false;
                 app.chat.context_compacting = false;
                 app.chat.context_usage = None;
-                app.chat.error.clone_from(&saved.error);
-                app.chat.retryable = saved.retryable;
-                app.chat.output_limited = saved.output_limited.or_else(|| {
-                    // Older records kept the error without its token count.
-                    (saved.retryable
-                        && saved.error.as_deref() == Some(connector::chat::OUTPUT_LIMIT_MSG))
-                    .then_some(0)
-                });
+                app.chat.error = None;
+                if let Some(error) = &saved.error {
+                    app.chat.push_history(state::Role::Assistant, error.clone());
+                }
             }
             app.session_id.clone_from(&saved.id);
             app.session_title.clone_from(&saved.title);
@@ -1474,13 +1427,6 @@ fn handle_webmsg(app: &mut state::App, lparam: LPARAM) {
             push_web(app);
         }
         Some("submit") => submit_chat(app, field("text"), v["id"].as_u64().unwrap_or_default()),
-        Some("retry_chat") => {
-            if !app.chat.streaming && app.chat.retryable {
-                if let Some(connection) = app.chat.tokens.clone() {
-                    spawn_chat_reply(app, connection, None, true);
-                }
-            }
-        }
         Some("stop_chat") => {
             if let Some((&turn, reply)) = app
                 .replies
@@ -1553,41 +1499,16 @@ fn submit_chat(app: &mut state::App, raw: &str, id: u64) {
         app.chat.push_history(state::Role::User, text);
     }
     app.submit_ack = Some((id, true));
-    spawn_chat_reply(app, api_key, shot, false);
+    spawn_chat_reply(app, api_key, shot);
 }
 
-fn spawn_chat_reply(
-    app: &mut state::App,
-    api_key: connector::auth::ApiKey,
-    shot: Option<String>,
-    retry: bool,
-) {
+fn spawn_chat_reply(app: &mut state::App, api_key: connector::auth::ApiKey, shot: Option<String>) {
     let session_id = app.session_id.clone();
     let needs_title = app.session_title.trim().is_empty();
-    let previous_output_limit = if retry { app.chat.output_limited } else { None };
-    let replaced_answer = if retry
-        && app
-            .chat
-            .history
-            .last()
-            .is_some_and(|msg| msg.0 == state::Role::Assistant)
-    {
-        app.chat.history.pop().map(|(_, text, _)| text)
-    } else {
-        None
-    };
     app.chat.error = None;
     app.chat.notice = None;
-    app.chat.retryable = false;
-    app.chat.output_limited = None;
-    // Keep the saved partial answer until the retry produces a result.
-    if !retry {
-        archive_current(app);
-    }
+    archive_current(app);
     let (turn, cancel) = start_reply(app);
-    let pending = app.replies.get_mut(&turn).unwrap();
-    pending.replaced_answer = replaced_answer;
-    pending.previous_output_limit = previous_output_limit;
     // A sent prompt owns the island — drop any overlay (menu/notifications/
     // settings) so the live stream shows on the chat page.
     app.close_overlay();
@@ -1694,11 +1615,7 @@ fn spawn_chat_reply(
                 window,
                 &system_prompt,
                 image_tokens,
-                if previous_output_limit.is_some() {
-                    connector::context::retry_output(window)
-                } else {
-                    connector::context::preferred_output(window)
-                },
+                connector::context::preferred_output(window),
             ) {
                 Ok(plan) => plan,
                 Err(message) => {
@@ -1727,15 +1644,6 @@ fn spawn_chat_reply(
                     return;
                 }
             };
-            if previous_output_limit.is_some_and(|previous| plan.output_tokens <= previous) {
-                post_worker_payload(
-                    hwnd,
-                    WM_CHAT,
-                    CHAT_ERROR,
-                    (turn, NO_EXTRA_OUTPUT_MSG.to_owned()),
-                );
-                return;
-            }
             let summary_request = match connector::context::summary_request(
                 &history,
                 previous_summary.as_ref(),
@@ -1818,7 +1726,6 @@ fn spawn_chat_reply(
                     turn,
                     summary: plan.summary.clone(),
                     usage: (plan.input_tokens, window, model_context.estimated),
-                    output_tokens: plan.output_tokens,
                 },
             );
             let messages: Vec<_> = std::mem::take(&mut plan.turns)
@@ -1865,30 +1772,21 @@ fn spawn_chat_reply(
                         WPARAM(CHAT_DONE),
                         LPARAM(turn as isize),
                     );
-                    // Separate title prompt, once per session, after the
-                    // reply lands: a short label from both sides of
-                    // the first exchange for the Chats list. Best-effort —
-                    // a failure just leaves the snippet fallback.
+                    // Earlier assistant messages can be errors or partial replies.
+                    // Title the exchange that just completed successfully.
                     if needs_title && !cancelled() {
+                        let Some((state::Role::User, question, _)) = history.last() else {
+                            return;
+                        };
                         // Re-strip the assembled reply: a citation split
                         // across two deltas only completes here.
                         let clean = connector::chat::strip_citation_markers(&reply);
-                        let (question, answer) = history
-                            .windows(2)
-                            .find(|pair| {
-                                pair[0].0 == state::Role::User
-                                    && pair[1].0 == state::Role::Assistant
-                            })
-                            .map(|pair| (pair[0].1.as_str(), pair[1].1.as_str()))
-                            .unwrap_or_else(|| {
-                                (history.last().map_or("", |turn| turn.1.as_str()), &clean)
-                            });
                         if let Some(title) = connector::chat::fetch_title(
                             &api_key,
                             &current,
                             &session_id,
                             question,
-                            answer,
+                            &clean,
                         ) {
                             if cancelled() {
                                 return;
@@ -1944,7 +1842,6 @@ fn handle_chat_msg(app: &mut state::App, wparam: WPARAM, lparam: LPARAM) {
                 reply.chat.context_compacting = false;
                 reply.chat.context_summary = ready.summary;
                 reply.chat.context_usage = Some(ready.usage);
-                reply.output_tokens = Some(ready.output_tokens);
                 if app.session_id == reply.session_id {
                     app.chat.context_compacting = false;
                     app.chat.context_usage = Some(ready.usage);
@@ -3092,82 +2989,37 @@ mod tests {
     }
 
     #[test]
-    fn archive_marks_unanswered_text_turn_retryable() {
+    fn rejected_key_keeps_the_error_in_chat_until_back() {
         let _data = TempDataDir::set();
         let mut app = blank_app();
-        app.session_id = "pending".into();
-        app.chat
-            .push_history(state::Role::User, "unanswered".into());
-        archive_current(&mut app);
-        let saved = sessions::load_sessions().pop().unwrap();
-        assert!(saved.retryable);
-        assert_eq!(saved.output_limited, None);
+        let (turn, _) = test_reply(&mut app, "invalid");
+        reply_text(&mut app, CHAT_SIGNED_OUT, turn, "Key rejected");
+        assert!(!app.chat.connected());
+        assert_eq!(app.page(), "chat");
+        assert_eq!(app.chat.history.last().unwrap().1, "Key rejected");
+        handle_webmsg(&mut app, webmsg(r#"{"type":"new_chat"}"#));
+        assert_eq!(app.page(), "signin");
     }
 
     #[test]
-    fn output_limit_stop_saves_retryable_flag() {
+    fn error_becomes_an_archived_assistant_message() {
         let _data = TempDataDir::set();
         let mut app = blank_app();
-        let (turn, _) = test_reply(&mut app, "limit");
-        app.replies.get_mut(&turn).unwrap().output_tokens = Some(256);
+        let (turn, _) = test_reply(&mut app, "failed");
         reply_text(
             &mut app,
             CHAT_ERROR,
             turn,
             connector::chat::OUTPUT_LIMIT_MSG,
         );
+        assert!(app.chat.error.is_none());
         let saved = sessions::load_sessions().pop().unwrap();
-        assert!(saved.retryable);
-        assert_eq!(saved.output_limited, Some(256));
-    }
-
-    #[test]
-    fn retry_failure_keeps_saved_answer_and_output_allowance() {
-        let _data = TempDataDir::set();
-        for (error, expected_text, expected_limit) in [
-            (
-                Some("Connection dropped"),
-                "Earlier partial answer",
-                Some(256),
-            ),
-            (
-                Some(connector::chat::OUTPUT_LIMIT_MSG),
-                "New reply",
-                Some(512),
-            ),
-            (None, "New reply", None),
-        ] {
-            let mut app = blank_app();
-            let (turn, _) = test_reply(&mut app, "retry");
-            let reply = app.replies.get_mut(&turn).unwrap();
-            reply.replaced_answer = Some("Earlier partial answer".into());
-            reply.previous_output_limit = Some(256);
-            reply.output_tokens = Some(512);
-            reply.chat.stream = "New reply".into();
-            finish_reply(&mut app, turn, error.map(str::to_owned));
-            let saved = sessions::load_sessions().pop().unwrap();
-            assert_eq!(saved.messages.last().unwrap().text, expected_text);
-            assert_eq!(saved.output_limited, expected_limit);
-            assert_eq!(saved.retryable, error.is_some());
-        }
-    }
-
-    #[test]
-    fn output_limit_stop_restores_legacy_retry_state() {
-        let _data = TempDataDir::set();
-        let mut app = blank_app();
-        let legacy = serde_json::json!({
-            "id": "limit",
-            "messages": [{"role": "user", "text": "question limit"}],
-            "retryable": true,
-            "output_limited": true,
-        });
-        std::fs::write(sessions::sessions_path().unwrap(), format!("[{legacy}]")).unwrap();
-        app.sessions = sessions::load_sessions();
-        handle_webmsg(&mut app, webmsg(r#"{"type":"open_session","id":"limit"}"#));
-        assert_eq!(app.chat.history[0].1, "question limit");
-        assert!(app.chat.retryable);
-        assert_eq!(app.chat.output_limited, Some(0));
+        assert_eq!(saved.messages.last().unwrap().role, "assistant");
+        assert_eq!(
+            saved.messages.last().unwrap().text,
+            connector::chat::OUTPUT_LIMIT_MSG
+        );
+        assert!(saved.error.is_none());
     }
 
     #[test]
@@ -3191,7 +3043,6 @@ mod tests {
                 turn,
                 summary: Some(summary.clone()),
                 usage: (400, 4_096, true),
-                output_tokens: 512,
             }));
             handle_chat_msg(app, WPARAM(CHAT_CONTEXT_READY), LPARAM(ready as isize));
         };
@@ -3209,8 +3060,8 @@ mod tests {
         send_context(&mut app, b);
         assert_eq!(app.chat.context_usage, usage_at_stop);
         assert!(app.chat.context_summary.is_none());
-        assert!(app.chat.retryable);
-        assert_eq!(app.chat.history.len(), 2);
+        assert_eq!(app.chat.history.len(), 3);
+        assert_eq!(app.chat.history[2].1, "Response stopped.");
         assert_eq!(app.chat.history[1].1, "Partial answer");
         handle_webmsg(&mut app, webmsg(r#"{"type":"open_session","id":"a"}"#));
         assert_eq!(app.chat.context_summary, Some(summary));
@@ -3279,7 +3130,7 @@ mod tests {
                         .contains("Remember Cedar."));
                     assert_eq!(messages.last().unwrap()["content"], "What did we decide?");
                     let (allowance, event) = if streamed {
-                        (512, "data: {\"choices\":[{\"delta\":{\"content\":\"Project Cedar.\"}}]}\n\ndata: [DONE]\n\n")
+                        (256, "data: {\"choices\":[{\"delta\":{\"content\":\"Project Cedar.\"}}]}\n\ndata: [DONE]\n\n")
                     } else {
                         (256, "data: {\"choices\":[{\"delta\":{\"content\":\"Project\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
                     };
@@ -3311,7 +3162,7 @@ mod tests {
                 };
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 if titled {
-                    return summaries;
+                    return (summaries, request);
                 }
             }
         });
@@ -3336,19 +3187,25 @@ mod tests {
         let mut app = blank_app();
         app.hwnd = hwnd;
         app.chat.tokens = Some(connection.clone());
-        app.chat
-            .push_history(state::Role::User, "Remember our choice.".into());
+        // A failed first exchange leaves an assistant-shaped error in history.
         app.chat.push_history(
-            state::Role::Assistant,
-            format!("Project Cedar. {}", "!".repeat(2_500)),
+            state::Role::User,
+            format!("Remember our choice, Project Cedar. {}", "!".repeat(2_500)),
         );
+        app.chat
+            .push_history(state::Role::Assistant, "Network interrupted".into());
         submit_chat(&mut app, "What did we decide?", 8);
         assert_eq!(app.submit_ack, Some((8, true)));
         let mut compaction_visible = false;
         let mut pump_reply = |app: &mut state::App| {
             let deadline = Instant::now() + Duration::from_secs(5);
             while app.session_title.is_empty()
-                && app.chat.error.is_none()
+                && (app.chat.streaming
+                    || app
+                        .chat
+                        .history
+                        .last()
+                        .is_some_and(|m| m.1 == "Project Cedar."))
                 && Instant::now() < deadline
             {
                 let mut msg = MSG::default();
@@ -3363,7 +3220,10 @@ mod tests {
             }
         };
         pump_reply(&mut app);
-        assert_eq!(app.chat.output_limited, Some(256));
+        assert_eq!(
+            app.chat.history.last().unwrap().1,
+            connector::chat::OUTPUT_LIMIT_MSG
+        );
         let session_id = app.session_id;
         let mut app = blank_app();
         app.hwnd = hwnd;
@@ -3374,15 +3234,26 @@ mod tests {
             webmsg(&json!({"type":"open_session","id":session_id}).to_string()),
         );
         assert_eq!(app.chat.context_usage, None);
-        assert!(app.chat.retryable);
-        handle_webmsg(&mut app, webmsg(r#"{"type":"retry_chat"}"#));
+        assert_eq!(
+            app.chat.history.last().unwrap().1,
+            connector::chat::OUTPUT_LIMIT_MSG
+        );
+        submit_chat(&mut app, "What did we decide?", 9);
         pump_reply(&mut app);
         unsafe { DestroyWindow(hwnd).unwrap() };
 
         assert_eq!(app.chat.error, None);
         assert!(compaction_visible);
         assert_eq!(app.session_title, "Project Decision");
-        assert!(server.join().unwrap() > 1);
+        let (summaries, title_request) = server.join().unwrap();
+        assert!(summaries > 1);
+        let exchange: Value =
+            serde_json::from_str(title_request["messages"][1]["content"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(
+            exchange,
+            json!({"user": "What did we decide?", "assistant": "Project Cedar."})
+        );
         assert_eq!(
             app.chat
                 .context_usage
@@ -3390,7 +3261,7 @@ mod tests {
             Some((2048, false))
         );
         let saved = sessions::load_sessions().pop().unwrap();
-        assert_eq!(saved.messages.len(), 4);
+        assert_eq!(saved.messages.len(), 7);
         assert_eq!(saved.messages.last().unwrap().text, "Project Cedar.");
         assert_eq!(saved.context_summary.unwrap().through, 2);
     }
@@ -3484,16 +3355,13 @@ mod tests {
         handle_chat_msg(&mut app, WPARAM(CHAT_DONE), LPARAM(a as isize));
         reply_text(&mut app, CHAT_ERROR, a, "duplicate");
         assert_eq!(app.sessions.len(), 1);
-        assert_eq!(app.sessions[0].messages.len(), 2);
+        assert_eq!(app.sessions[0].messages.len(), 3);
         assert_eq!(app.sessions[0].messages[1].text, "partial");
-        assert_eq!(
-            app.sessions[0].error.as_deref(),
-            Some("Network interrupted")
-        );
+        assert_eq!(app.sessions[0].messages[2].text, "Network interrupted");
         assert!(app.sessions[0].unread);
         assert!(app.chat.error.is_none());
         handle_webmsg(&mut app, webmsg(r#"{"type":"open_session","id":"a"}"#));
-        assert_eq!(app.chat.error.as_deref(), Some("Network interrupted"));
+        assert_eq!(app.chat.history.last().unwrap().1, "Network interrupted");
     }
 
     #[test]
@@ -3538,8 +3406,13 @@ mod tests {
         for id in ["a", "b"] {
             let saved = app.sessions.iter().find(|s| s.id == id).unwrap();
             let disk = persisted.iter().find(|s| s.id == id).unwrap();
-            assert_eq!(disk.messages.last().unwrap().text, format!("kept {id}"));
-            assert_eq!(saved.messages.last().unwrap().text, format!("kept {id}"));
+            for session in [disk, saved] {
+                assert_eq!(
+                    session.messages[session.messages.len() - 2].text,
+                    format!("kept {id}")
+                );
+                assert_eq!(session.messages.last().unwrap().text, "Disconnected.");
+            }
         }
     }
 

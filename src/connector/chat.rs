@@ -19,9 +19,8 @@ pub const AUTH_REJECTED_MSG: &str = "Your Old Groq API key was rejected, enter a
 /// The selected model is blocked for this project/key: the caller may try
 /// the next catalog model once. Never clears the credential.
 pub const MODEL_UNAVAILABLE_MSG: &str = "This model is not available — trying another helps.";
-/// The reply stopped at the model's output allowance, so a plain retry would
-/// stop at the same place. The retry path raises the allowance instead.
-pub const OUTPUT_LIMIT_MSG: &str = "The reply reached the model's output limit. Try again.";
+/// The reply stopped at the model output limit.
+pub const OUTPUT_LIMIT_MSG: &str = "I reached the model's output limit. Ask me to continue.";
 
 /// Keep this system prefix fixed across turns and providers.
 const INSTRUCTIONS: &str = "You are notchbud, the tiny assistant inside a notch island on the desktop. Answer in one or two short plain-text sentences — no markdown, no lists. If the browser_search tool is available, use it when the answer needs current or external facts.";
@@ -48,11 +47,11 @@ fn completion_agent(read_seconds: u64) -> Agent {
         .build()
 }
 
-/// Messages for the title call: both sides of the first exchange. Empty
+/// Messages for the title call: both sides of a completed exchange. Empty
 /// when there is nothing to title (the caller falls back to a snippet).
 /// A missing/blank reply titles from the user's message alone.
-fn title_messages(first_user_text: &str, assistant_reply: &str) -> Vec<Value> {
-    let user = first_user_text.trim();
+fn title_messages(user_text: &str, assistant_reply: &str) -> Vec<Value> {
+    let user = user_text.trim();
     if user.is_empty() {
         return Vec::new();
     }
@@ -71,10 +70,10 @@ pub fn fetch_title(
     connection: &ApiKey,
     model: &str,
     session_id: &str,
-    first_user_text: &str,
+    user_text: &str,
     assistant_reply: &str,
 ) -> Option<String> {
-    let messages = title_messages(first_user_text, assistant_reply);
+    let messages = title_messages(user_text, assistant_reply);
     if messages.is_empty() {
         return None;
     }

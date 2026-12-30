@@ -493,7 +493,7 @@ body {
     margin-top: 0;
 }
 
-/* Back and Retry sit beside the history so the feed can use the full height. */
+/* Back sits beside the history so the feed can use the full height. */
 #screen-chat {
     position: relative;
 }
@@ -512,22 +512,6 @@ body {
 
 .chatnav button {
     pointer-events: auto;
-}
-
-.chat-retry,
-.chat-retry.btn-ghost:hover {
-    margin-left: auto;
-    flex-shrink: 0;
-    background: #1c1c1e;
-}
-
-#chat-status {
-    margin: 0;
-    padding: 0 12px;
-    max-height: 2.8em;
-    overflow-y: auto;
-    font-size: 12px;
-    line-height: 1.4;
 }
 
 .turn-context {
@@ -549,10 +533,6 @@ body {
 
 #screen-chat .history {
     padding-left: 34px;
-}
-
-#screen-chat:has(.chat-retry:not([hidden])) .history {
-    padding-right: 60px;
 }
 
 #screen-chat> :last-child {

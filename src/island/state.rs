@@ -289,11 +289,9 @@ pub struct Chat {
     pub context_summary: Option<crate::connector::context::ContextSummary>,
     pub context_compacting: bool,
     pub context_usage: Option<(usize, usize, bool)>,
-    pub retryable: bool,
-    /// The last attempt stopped at the model's output allowance, so its
-    /// retry asks for a larger reply instead of repeating the same stop.
-    pub output_limited: Option<usize>,
     pub streaming: bool,
+    /// Keep a rejected-key response visible until the user leaves this chat.
+    pub reconnect: bool,
     /// Browser sign-in in progress (tray Connect clicked).
     pub signing_in: bool,
     /// Transient notice for the slot (e.g. "paste the approval link").
@@ -388,7 +386,6 @@ impl Chat {
             "streaming": self.streaming,
             "contextCompacting": self.context_compacting,
             "contextCompacted": self.context_summary.is_some(),
-            "retryable": self.retryable,
             "contextUsage": self.context_usage.map(|(used, window, estimated)| serde_json::json!({
                 "used": used,
                 "window": window,
@@ -423,9 +420,6 @@ impl Chat {
 pub struct PendingReply {
     pub session_id: String,
     pub chat: Chat,
-    pub replaced_answer: Option<String>,
-    pub previous_output_limit: Option<usize>,
-    pub output_tokens: Option<usize>,
     /// Provider captured by this turn; late errors must not affect a replacement.
     pub connection: Option<crate::connector::auth::ApiKey>,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -547,7 +541,9 @@ impl App {
     /// field wait behind the sign-in: a signed-out island shows only the
     /// sign-in prompt.
     pub fn screen(&self) -> Screen {
-        if self.connection_editing || !self.chat.connected() {
+        if self.connection_editing
+            || (!self.chat.connected() && !(self.chat.reconnect && self.chat.has_chatted()))
+        {
             Screen::SignIn
         } else if self.chat.has_chatted() {
             Screen::Chat
@@ -632,6 +628,7 @@ impl App {
         };
         v["needsName"] = serde_json::json!(self.needs_name());
         v["email"] = serde_json::Value::Null;
+        v["reconnect"] = serde_json::json!(self.chat.reconnect && !self.chat.connected());
         v["keyReady"] = serde_json::json!(self.chat.connected());
         v["editingConnection"] = serde_json::json!(self.connection_editing);
         v["notifications"] = self
