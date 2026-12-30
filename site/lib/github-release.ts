@@ -1,6 +1,7 @@
 // Resolves the latest notchbud installer from GitHub releases.
-// Hourly-cached, so the API quota stays near zero. Optional GITHUB_TOKEN
-// upgrades the quota (matters on shared hosting egress IPs).
+// The site can build before the matching GitHub release finishes publishing.
+// Share a short refresh window across both pages and the installer redirect.
+const RELEASE_CACHE_SECONDS = 300;
 const OWNER = "ankitdey01";
 const REPO = "notchbud";
 
@@ -30,7 +31,7 @@ function pickSetupAsset(assets: ReleaseAsset[]): ReleaseAsset | undefined {
 function headers() {
   return {
     Accept: "application/vnd.github+json",
-    "User-Agent": "notchbud-web",
+    "User-Agent": `notchbud-web/${process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 8) || "local"}`,
     ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
   };
 }
@@ -39,8 +40,7 @@ export async function getLatestRelease(): Promise<{ tag: string; assetUrl: strin
   try {
     const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`, {
       headers: headers(),
-      // Hourly data cache so request-time callers don't burn the API quota.
-      next: { revalidate: 3600 },
+      next: { revalidate: RELEASE_CACHE_SECONDS },
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -62,7 +62,7 @@ export async function getLatestRelease(): Promise<{ tag: string; assetUrl: strin
 const CURATED_CHANGES: Record<string, string[]> = {
   "v0.1.10": [
     "chat errors appear alongside partial replies and stay visible when you reopen the chat",
-    "the retry button is gone. if a reply hits the model’s limit, ask notchbud to continue",
+    "we removed the retry button. if a reply hits the model’s limit, ask notchbud to continue",
     "if groq rejects your key, you can read the error before going back to reconnect",
     "chat titles use a successful reply even when an earlier request failed",
   ],
@@ -146,12 +146,12 @@ async function compareChanges(base: string, head: string): Promise<{ changes: st
 }
 
 // Every published release, newest first, for the /releases page.
-// Hourly-cached by the page, so the API quota stays near zero. Compare
-// lookups only run for tags without a curated summary.
+// Compare lookups only run for tags without a curated summary.
 export async function getAllReleases(): Promise<ReleaseInfo[]> {
   try {
     const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases?per_page=100`, {
       headers: headers(),
+      next: { revalidate: RELEASE_CACHE_SECONDS },
     });
     if (!res.ok) return [];
     const data = await res.json();

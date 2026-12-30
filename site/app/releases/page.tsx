@@ -8,9 +8,6 @@ export const metadata = {
   description: "Every notchbud release, in plain words.",
 };
 
-// Version list stays fresh without rebuilds.
-export const revalidate = 3600;
-
 const ICON = { size: 14, strokeWidth: 2, absoluteStrokeWidth: true } as const;
 
 function formatDate(iso: string) {

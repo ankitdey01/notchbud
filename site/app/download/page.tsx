@@ -11,9 +11,6 @@ export const metadata = {
   description: "Download notchbud for Windows. Free, no account.",
 };
 
-// Version tag stays fresh without rebuilds.
-export const revalidate = 3600;
-
 export default async function DownloadPage() {
   const latest = await getLatestRelease();
   const tag = latest?.tag ? ` ${latest.tag}` : "";
