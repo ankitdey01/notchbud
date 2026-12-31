@@ -118,8 +118,13 @@ Releases are maintainer driven through `.github/workflows/release.yml`:
 1. Update the version in `Cargo.toml`, `Cargo.lock`, and `installer/notchbud.iss`.
    For a Store update, also increase the four-part version in
    `installer/msix/StoreIdentity.psd1` (the final part must remain zero).
-2. Commit and push a tag like `v0.1.3`. The tag must match `Cargo.toml` or the workflow fails.
-3. The workflow runs tests, builds the x64 executable, installer, and Store MSIX,
+2. Add the release to [CHANGELOG.md](CHANGELOG.md) on the default branch,
+   newest first. Use `## [X.Y.Z] - YYYY-MM-DD`, group changes under headings
+   such as `### Added`, `### Changed` and `### Fixed`, and write one plain-text
+   `- ` bullet per change. Add the matching release link at the bottom.
+   The site uses these bullets for published tags without custom website notes.
+3. Commit and push a tag like `v0.1.3`. The tag must match `Cargo.toml` or the workflow fails.
+4. The workflow runs tests, builds the x64 executable, installer, and Store MSIX,
    and publishes all three with the MSIX checksum to GitHub Releases.
    The MSIX is an unsigned Partner Center upload artifact, not a sideload installer.
    See [MSIX build and Store submission](installer/msix/README.md) for identity,

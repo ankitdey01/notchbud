@@ -9,106 +9,114 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.1.10] - 2026-12-30
 
 ### Changed
+
 - Chat errors now appear inline and stay in saved chats alongside partial replies.
-- Removed the Retry button. If a reply reaches the model's output limit, ask
-  Notchbud to continue in a follow-up message.
-- If Groq rejects your key during a chat, the error stays visible until you
-  go back to reconnect.
+- If Groq rejects your key during a chat, the error stays visible until you go back to reconnect.
+
+### Removed
+
+- Removed the Retry button. If a reply reaches the model's output limit, ask Notchbud to continue in a follow-up message.
 
 ### Fixed
-- Chat titles use the prompt and reply from a successful exchange, even when
-  an earlier reply failed or stopped partway through.
+
+- Chat titles use the prompt and reply from a successful exchange, even when an earlier reply failed or stopped partway through.
 
 ## [0.1.9] - 2026-12-13
 
 ### Added
-- Paste a screenshot or copied image with Ctrl+V in Home or Chat. Preview it
-  and remove or replace it before sending your question.
+
+- Paste a screenshot or copied image with Ctrl+V in Home or Chat.
+- Preview, remove or replace an image before sending your question.
 
 ### Changed
+
 - The expanded island is now 420 × 145, with more space for chat history.
 - Long chats and streamed replies use fewer repeated text scans and copies.
 
 ### Fixed
-- Keep drafts when an image is still loading and show attachment and reply
-  errors together. Late screenshot results stay out of other chats.
-- Keep display names within 30 characters after capitalization.
-- Isolate concurrent profile saves and ask before deleting chats on uninstall.
-- Only offer a setup file matching the advertised update version.
+
+- Sending while an image loads no longer clears your draft.
+- Attachment and reply errors appear together.
+- Screenshots no longer appear in the wrong chat if you switch chats during capture.
+- Display names stay within 30 characters after capitalization.
+- Concurrent profile saves no longer interfere with each other.
+- The uninstaller asks before deleting chats.
+- The updater only offers a setup file matching the advertised version.
 
 ## [0.1.8] - 2026-12-10
 
 ### Added
-- Model-specific context budgets and automatic summaries of older messages,
-  while keeping the full original transcript in saved chats.
-- Topic-based session titles for custom and local providers as well as Groq.
-- Automated Store-uploadable x64 MSIX builds alongside the GitHub installer
-  release, using the existing Store identity and package version `1.0.1.0`.
 
-### Fixed
-- Incomplete replies remain recoverable, including interrupted sessions and
-  replies that reach the model's output limit.
-- Groq GPT-OSS summaries use low reasoning effort so reasoning does not consume
-  the entire allowance in the reproduced compaction case.
-- Provider model discovery, completion limits, and auxiliary session headers.
-- Removed the blank strip above chat history and kept streaming updates light
-  enough for long conversations.
+- Older messages are summarized to fit each model's context limit while saved chats keep the full transcript.
+- Custom and local providers can generate topic-based chat titles alongside Groq.
+- GitHub releases now include an x64 MSIX built for the existing Microsoft Store identity, starting with package version `1.0.1.0`.
 
 ### Changed
-- The Send button becomes Stop during generation. Context progress uses plain
-  language without a technical token counter.
+
+- The Send button becomes Stop during generation.
+- Context progress uses plain language without a technical token counter.
 - Native local-model discovery does not send the configured API bearer key.
+
+### Fixed
+
+- You can recover incomplete replies after an interruption or when the model reaches its output limit.
+- Groq GPT-OSS uses low reasoning effort for summaries to leave room for the summary itself.
+- Fixed provider model discovery, completion limits and auxiliary session headers.
+- Removed the blank strip above chat history.
+- Reduced the work needed to stream replies in long conversations.
 
 ## [0.1.7] - 2026-11-26
 
 ### Added
-- Custom OpenAI-compatible endpoints alongside Groq: a three-step setup
-  (base URL, API key, model ID) with key validation and model discovery,
-  manual model entry, and chat-model filtering of the catalog.
-- Keyless local servers work with a blank key (Ollama, LM Studio); remote
-  URLs require HTTPS, HTTP stays localhost-only.
-- Settings → Edit connection switches providers without dropping the
-  active connection; chat history carries over.
 
-### Fixed
-- Windows-key chords (Win+V clipboard history, Win+D) are no longer eaten
-  by the island's keyboard hook.
-- Shift-modified characters (e.g. `"`) no longer typed as their unshifted form.
-- A rejected custom key stays on the key step with the error instead of
-  failing later at the first chat.
+- Connect a custom OpenAI-compatible endpoint by entering a base URL, API key and model ID.
+- Setup validates the key and lists chat models. You can also enter a model ID manually.
+- Local servers such as Ollama and LM Studio can use a blank key. Remote URLs require HTTPS.
+- Switch providers in Settings → Edit connection while keeping your chat history and current connection during setup.
 
 ### Changed
+
 - Auto-updates prefer the versioned installer asset.
-- Saved-login storage moved to a new format; the first launch after
-  updating signs you in again, once.
+- Saved logins use a new format. You need to sign in once after updating.
+
+### Fixed
+
+- Windows shortcuts such as Win+V and Win+D work while the island is active.
+- Holding Shift now types the correct character, including `"`.
+- Setup shows a rejected custom key on the key step before you start a chat.
 
 ## [0.1.6] - 2026-11-24
 
 ### Added
-- The WebView sleeps after 5 idle seconds and wakes on hover, so idle
-  memory stays low.
-- Replies keep running while you browse the island, with a notification
-  when a hidden reply finishes.
+
+- The WebView sleeps after 5 idle seconds and wakes on hover to reduce idle memory use.
+- Replies keep running while you browse the island. A notification appears when a hidden reply finishes.
 
 ### Fixed
-- A missed reply piece when the island closes mid-stream.
+
+- Closing the island mid-stream no longer drops part of a reply.
 
 ## [0.1.5] - 2026-11-23
 
 ### Changed
-- Version bump and a fresh installer — no app changes.
+
+- Rebuilt the installer with the new version. App behavior stayed the same.
 
 ## [0.1.4] - 2026-11-23
 
 ### Added
+
 - The app checks GitHub Releases and updates itself.
+
+### Changed
+
 - Refreshed README, screenshots, and contributing guide.
 
 ## [0.1.3] - 2026-11-18
 
 ### Added
-- First public release: a floating island on top of your screen — hover
-  to open it.
+
+- Hover to open a floating island at the top of your screen.
 - Streaming answers from Groq, billed to your own API key.
 - Saved chats with auto titles, plus notifications when replies land.
 - Screenshot questions about anything visible on your screen.

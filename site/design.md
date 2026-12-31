@@ -41,9 +41,9 @@ choice — these blocks are quiet history, not calls to action.
 
 ## Words
 
-- Summaries are hand-written in `CURATED_CHANGES`
-  (`lib/github-release.ts`), one calm lowercase line per change.
-  Unknown tags fall back to cleaned commit subjects from the compare
-  API — merge noise and version bumps dropped.
+- Use `CURATED_CHANGES` in `lib/github-release.ts` first, with one calm
+  lowercase line per change. Otherwise, show the matching version's bullets
+  from the repository's `CHANGELOG.md` in order. If those are unavailable,
+  fall back to cleaned commit subjects from the GitHub compare API.
 - Never render raw release bodies: they are auto-generated compare
   links, not prose.

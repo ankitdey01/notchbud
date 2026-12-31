@@ -56,9 +56,7 @@ export async function getLatestRelease(): Promise<{ tag: string; assetUrl: strin
   }
 }
 
-// Human-readable summaries, written from each release's commits and diffs.
-// Any future tag not listed here falls back to cleaned-up commit subjects
-// fetched from the compare API, so the page stays useful without edits.
+// Website-specific notes take precedence over CHANGELOG.md and commit subjects.
 const CURATED_CHANGES: Record<string, string[]> = {
   "v0.1.10": [
     "chat errors appear alongside partial replies and stay visible when you reopen the chat",
@@ -107,6 +105,48 @@ const CURATED_CHANGES: Record<string, string[]> = {
   ],
 };
 
+// Keep a Changelog uses a level-two heading per version. Category headings
+// separate groups of bullets but the release page shows one flat list.
+export function parseChangelog(markdown: string): Map<string, string[]> {
+  const versions = new Map<string, string[]>();
+  for (const section of markdown.split(/^##[ \t]+/m).slice(1)) {
+    const [heading, ...lines] = section.split(/\r?\n/);
+    const version = heading.match(/^\[v?(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)\](?:\s|$)/i)?.[1];
+    if (!version) continue;
+
+    const changes: string[] = [];
+    let continuing = false;
+    for (const line of lines) {
+      const text = line.trimEnd().replace(/`([^`]+)`/g, "$1");
+      const bullet = text.match(/^[-*]\s+(.+)/);
+      if (bullet) {
+        changes.push(bullet[1]);
+        continuing = true;
+      } else if (continuing && /^\s+\S/.test(text)) {
+        changes[changes.length - 1] += " " + text.trimStart();
+      } else {
+        continuing = false;
+      }
+    }
+    if (changes.length) versions.set(version, changes);
+  }
+  return versions;
+}
+
+async function fetchChangelog(): Promise<Map<string, string[]>> {
+  try {
+    // Read the default branch so changelog-only updates don't require a site build.
+    const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/CHANGELOG.md`, {
+      headers: { ...headers(), Accept: "application/vnd.github.raw+json" },
+      next: { revalidate: RELEASE_CACHE_SECONDS },
+    });
+    if (res.ok) return parseChangelog(await res.text());
+  } catch {
+    // A missing or unavailable changelog must not hide published releases.
+  }
+  return new Map();
+}
+
 // Turn raw commit subjects into calm one-liners: merge noise and
 // release/version bumps are dropped, conventional prefixes are stripped,
 // and only the first few survive.
@@ -127,26 +167,25 @@ function summarizeCommits(messages: string[]): string[] {
   return out;
 }
 
-async function compareChanges(base: string, head: string): Promise<{ changes: string[]; compareUrl: string }> {
-  const compareUrl = `https://github.com/${OWNER}/${REPO}/compare/${base}...${head}`;
+async function compareChanges(base: string, head: string): Promise<string[]> {
   try {
     const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/compare/${base}...${head}`, {
       headers: headers(),
     });
-    if (!res.ok) return { changes: [], compareUrl };
+    if (!res.ok) return [];
     const data = await res.json();
     const messages = Array.isArray(data.commits)
       ? data.commits.map((c: { commit?: { message?: string } }) => c.commit?.message ?? "").filter(Boolean)
       : [];
     // Compare lists oldest first; newest reads better on top.
-    return { changes: summarizeCommits(messages.reverse()), compareUrl };
+    return summarizeCommits(messages.reverse());
   } catch {
-    return { changes: [], compareUrl };
+    return [];
   }
 }
 
 // Every published release, newest first, for the /releases page.
-// Compare lookups only run for tags without a curated summary.
+// Only fetch the changelog if needed, and share it across all missing tags.
 export async function getAllReleases(): Promise<ReleaseInfo[]> {
   try {
     const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases?per_page=100`, {
@@ -158,21 +197,26 @@ export async function getAllReleases(): Promise<ReleaseInfo[]> {
     if (!Array.isArray(data)) return [];
     const releases = data.filter((r) => !r.draft);
     const out: ReleaseInfo[] = [];
+    let changelog: Map<string, string[]> | undefined;
     for (let i = 0; i < releases.length; i++) {
       const r = releases[i];
       const tag: string = r.tag_name ?? "";
-      const curated = CURATED_CHANGES[tag];
+      let changes = Object.hasOwn(CURATED_CHANGES, tag) ? CURATED_CHANGES[tag] : [];
+      if (!changes.length) {
+        changelog ??= await fetchChangelog();
+        changes = changelog.get(tag.replace(/^v/i, "")) ?? [];
+      }
       // The oldest entry has no predecessor to compare against.
       const older: string | undefined = releases[i + 1]?.tag_name;
-      const compared = !curated && older ? await compareChanges(older, tag) : null;
+      if (!changes.length && older) changes = await compareChanges(older, tag);
       out.push({
         tag,
         name: r.name ?? tag,
         publishedAt: r.published_at ?? "",
         htmlUrl: r.html_url ?? RELEASES_URL,
         assetUrl: pickSetupAsset((r.assets ?? []) as ReleaseAsset[])?.browser_download_url ?? null,
-        compareUrl: compared?.compareUrl ?? (older ? `https://github.com/${OWNER}/${REPO}/compare/${older}...${tag}` : null),
-        changes: curated ?? compared?.changes ?? [],
+        compareUrl: older ? `https://github.com/${OWNER}/${REPO}/compare/${older}...${tag}` : null,
+        changes,
       });
     }
     return out;
